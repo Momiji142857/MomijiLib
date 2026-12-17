@@ -38,6 +38,8 @@ public class LibLoad extends Mod{
         var mod = Vars.mods.getMod(LibLoad.class);
         Log.info("[@, v@] Initialized.", mod.name, mod.meta.version);
 
+        LibSettings.load();
+
         //切换地图/返回菜单时清空旋转炮管的残留状态
         Events.on(EventType.WorldLoadEvent.class, e -> TubePart.clearAll());
         Events.on(EventType.ResetEvent.class, e -> TubePart.clearAll());
