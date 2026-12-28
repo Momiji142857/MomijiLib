@@ -48,11 +48,13 @@ public class StatefulWeapon extends Weapon{
     @Override
     public void draw(Unit unit, WeaponMount mount){
         //传入当前单位, 供 StatefulRegionPart 读取自身状态
+        // 保存旧值: 若绘制过程中嵌套触发另一次 StatefulWeapon.draw(), 内层恢复后外层仍拿到正确单位.
+        Unit previousUnit = StatefulRegionPart.currentUnit;
         StatefulRegionPart.currentUnit = unit;
         try{
             super.draw(unit, mount);
         }finally{
-            StatefulRegionPart.currentUnit = null;
+            StatefulRegionPart.currentUnit = previousUnit;
         }
     }
 }

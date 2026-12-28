@@ -3,11 +3,11 @@ package momijiLib.entities.part;
 import arc.math.Mathf;
 import arc.struct.ObjectMap;
 import arc.struct.Seq;
-import arc.util.Log;
 import arc.util.Nullable;
 import arc.util.Time;
 import mindustry.entities.part.RegionPart;
 import mindustry.gen.Unit;
+import momijiLib.util.LocalizedLog;
 
 import java.lang.ref.WeakReference;
 
@@ -37,7 +37,7 @@ import java.lang.ref.WeakReference;
  */
 public class TubePart extends StatefulRegionPart{
 
-    /** 旋转炮管数量, >0 时在 load 中展开, <=0 时作为普通 StatefulRegionPart */
+    /** 旋转炮管数量, >0 时在 load 中展开, <=0 时作为普通 StatefulRegionPart; 超过 maxTubeCount 时会被钳制到上限 */
     public int tubeCount = 0;
 
     /** 转一整圈所需的 tick 数, <=0 时按武器属性自动推导 */
@@ -129,7 +129,9 @@ public class TubePart extends StatefulRegionPart{
         }
 
         if(tubeCount > maxTubeCount){
-            Log.warn("[TubePart] tubeCount @ exceeds @, drawing may be expensive.", tubeCount, maxTubeCount);
+            LocalizedLog.warn("log.momiji-lib.tube-count-clamped",
+                              "[TubePart] tubeCount {0} exceeds {1}; clamped to the limit.", tubeCount, maxTubeCount);
+            tubeCount = maxTubeCount;
         }
 
         tubes = buildTubes();

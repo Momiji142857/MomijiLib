@@ -12,7 +12,6 @@ import arc.util.Strings;
 import arc.util.Time;
 import arc.util.io.Reads;
 import arc.util.io.Writes;
-import mindustry.core.UI;
 import mindustry.game.Team;
 import mindustry.gen.Building;
 import mindustry.gen.Iconc;
@@ -21,6 +20,7 @@ import mindustry.logic.LAccess;
 import mindustry.type.Item;
 import mindustry.type.ItemStack;
 import mindustry.type.Liquid;
+import mindustry.type.LiquidStack;
 import mindustry.ui.Bar;
 import mindustry.ui.Fonts;
 import mindustry.ui.Styles;
@@ -39,13 +39,12 @@ import mindustry.world.consumers.ConsumeLiquids;
 import mindustry.world.draw.DrawDefault;
 import mindustry.world.draw.DrawHeatOutput;
 import mindustry.world.draw.DrawMulti;
-import mindustry.world.meta.Attribute;
-import mindustry.world.meta.BlockStatus;
-import mindustry.world.meta.Stat;
-import mindustry.world.meta.StatUnit;
-import mindustry.world.meta.StatValues;
+import mindustry.world.meta.*;
+import momijiLib.util.LocalizedLog;
 
 import static mindustry.world.meta.StatValues.stack;
+import static momijiLib.ui.NumberFormatter.fmtNum;
+import static momijiLib.ui.NumberFormatter.longFmtNum;
 
 /**
  * 目标是啥都能干的工厂.
@@ -59,6 +58,9 @@ import static mindustry.world.meta.StatValues.stack;
  * @see Separator 随机产出
  * @since 2026-05-27
  *
+ * <p>
+ * 说明: 本类将官方 GenericCrafter 的 update/stats/bars 以及 HeatCrafter、HeatProducer、
+ * AttributeCrafter、Separator 的部分实现合并到了同一个方块中; 上方列出的官方类用于对照行为来源.
  */
 public class OmniCrafter extends GenericCrafter{
     /** 控制热量输出量的变化速度. */
@@ -107,7 +109,7 @@ public class OmniCrafter extends GenericCrafter{
 
     /** 随机产出的物品列表, 使用方式与 {@link Separator} 里的 {@link Separator#results} 相同. */
     public @Nullable ItemStack[] randomResults;
-    /** 随机产出物品的总容量, 默认与 {@link Block#itemCapacity} 相同. */
+    /** 随机产出物品的总容量; 小于 0 时使用 {@link #itemCapacity}. 保留哨兵以便 afterPatch() 随 itemCapacity 更新. */
     public int randomItemCapacity = -1;
     /** 轮空权重, 相当于 randomResults 中添加了 emptyWeight 个空物品. */
     public int emptyWeight = 0;
@@ -135,8 +137,7 @@ public class OmniCrafter extends GenericCrafter{
         // 与原版 HeatProducer 一致: 发热方块不参与超速, 否则超速会把热量产出一起放大
         if(heatOutput > 0) canOverdrive = false;
 
-        if(randomItemCapacity < 0) randomItemCapacity = itemCapacity;
-
+        validateOutputs();
         prepareOutputs();
     }
 
@@ -145,8 +146,48 @@ public class OmniCrafter extends GenericCrafter{
         super.afterPatch();
         // outputItems / randomResults 可能被 JSON patch 改掉, 这些派生量必须跟着重算,
         // 否则 craft() / shouldConsume() 会继续按旧配方走
-        if(randomItemCapacity < 0) randomItemCapacity = itemCapacity;
+        validateOutputs();
         prepareOutputs();
+    }
+
+    /** 过滤 JSON 中可能出现的 null/空项, 避免 prepareOutputs()/setStats()/craft() 运行时 NPE. */
+    protected void validateOutputs(){
+        outputItems = validateItemStacks(outputItems, "outputItems");
+        randomResults = validateItemStacks(randomResults, "randomResults");
+        outputLiquids = validateLiquidStacks(outputLiquids, "outputLiquids");
+    }
+
+    private @Nullable ItemStack[] validateItemStacks(ItemStack[] stacks, String field){
+        if(stacks == null) return null;
+        Seq<ItemStack> result = new Seq<>();
+        for(ItemStack stack : stacks){
+            if(stack == null || stack.item == null || stack.amount <= 0){
+                LocalizedLog.warn("log.momiji-lib.omni-crafter-invalid-item-stack",
+                                  "[OmniCrafter] Block '{0}' field {1} has an invalid ItemStack, skipped.", name, field);
+                continue;
+            }
+            result.add(stack);
+        }
+        return result.isEmpty() ? null : result.toArray(ItemStack.class);
+    }
+
+    private @Nullable LiquidStack[] validateLiquidStacks(LiquidStack[] stacks, String field){
+        if(stacks == null) return null;
+        Seq<LiquidStack> result = new Seq<>();
+        for(LiquidStack stack : stacks){
+            if(stack == null || stack.liquid == null || stack.amount <= 0f){
+                LocalizedLog.warn("log.momiji-lib.omni-crafter-invalid-liquid-stack",
+                    "[OmniCrafter] Block '{0}' field {1} has an invalid LiquidStack, skipped.", name, field);
+                continue;
+            }
+            result.add(stack);
+        }
+        return result.isEmpty() ? null : result.toArray(LiquidStack.class);
+    }
+
+    /** 解析后的随机产出容量: 未显式配置时跟随 itemCapacity. */
+    protected int randomCapacity(){
+        return randomItemCapacity >= 0 ? randomItemCapacity : itemCapacity;
     }
 
     /**
@@ -201,6 +242,10 @@ public class OmniCrafter extends GenericCrafter{
 
             for(ItemStack stack : randomResults) weightSum += stack.amount;
             weightSum += emptyWeight;
+            if(weightSum <= 0){
+                LocalizedLog.warn("log.momiji-lib.omni-crafter-zero-weight",
+                    "[OmniCrafter] Block '{0}' has randomResults but total weight is <= 0; random output will be disabled.", name);
+            }
         }
 
         fixedOutputItems = fixedOutput;
@@ -220,7 +265,7 @@ public class OmniCrafter extends GenericCrafter{
         }
 
         // randomOutput
-        if(randomResults != null){
+        if(randomResults != null && randomResults.length > 0 && weightSum > 0){
             stats.add(Stat.output, table -> {
                 for(ItemStack stack : randomResults){
                     table.add(displayRandomItemPercent(stack.item, ((float) stack.amount / weightSum * 100), true)).padRight(5);
@@ -247,12 +292,10 @@ public class OmniCrafter extends GenericCrafter{
     }
 
     public Table displayRandomItemPercent(Item item, float percent, boolean showName){
-        {
-            Table t = new Table();
-            t.add(stack(item, 0, !showName));
-            t.add((showName ? item.localizedName + "\n" : "") + "[lightgray]" + fmtNum(percent) + "%").padLeft(2).padRight(5).style(Styles.outlineLabel);
-            return t;
-        }
+        Table t = new Table();
+        t.add(stack(item, 0, !showName));
+        t.add((showName ? item.localizedName + "\n" : "") + "[lightgray]" + fmtNum(percent) + "%").padLeft(2).padRight(5).style(Styles.outlineLabel);
+        return t;
     }
 
     @Override
@@ -365,68 +408,6 @@ public class OmniCrafter extends GenericCrafter{
         }, () -> current.get((T) entity) == null ? Color.clear : current.get((T) entity).barColor(), () -> current.get((T) entity) == null ? 0f : entity.liquids.get(current.get((T) entity)) / liquidCapacity));
     }
 
-    private static String fmtNum(float number){
-        if(Float.isInfinite(number)) return number > 0 ? "∞" : "-∞";
-        if(Float.isNaN(number)) return "NaN";
-        if(number == 0f) return "0";
-
-        String sign = number < 0 ? "-" : "";
-        float abs = Math.abs(number);
-
-        if(abs >= 1_000_000_000f){
-            return sign + Strings.autoFixed(abs / 1_000_000_000f, 2) + "[gray]" + UI.billions + "[]";
-        }else if(abs >= 1_000_000f){
-            return sign + Strings.autoFixed(abs / 1_000_000f, 2) + "[gray]" + UI.millions + "[]";
-        }else if(abs >= 100_000f){
-            return sign + Strings.autoFixed(abs / 1000f, 0) + "[gray]" + UI.thousands + "[]";
-        }else if(abs >= 10_000f){
-            return sign + Strings.autoFixed(abs / 1000f, 1) + "[gray]" + UI.thousands + "[]";
-        }else if(abs >= 1000f){
-            return sign + Strings.autoFixed(abs / 1000f, 2) + "[gray]" + UI.thousands + "[]";
-        }
-
-        if(abs >= 100f){
-            return sign + Strings.fixed(abs, 0);
-        }else if(abs >= 10f){
-            return sign + Strings.fixed(abs, 1);
-        }else if(abs >= 0.01f){
-            return sign + Strings.fixed(abs, 2);
-        }
-
-        if(abs < 0.000_001f) return "0.00";
-        int exponent = (int) Math.floor(Math.log10(abs));
-        float mantissa = (float) (abs / Math.pow(10, exponent));
-        mantissa = Mathf.round(mantissa, 2);
-        return sign + mantissa + "[gray]E" + exponent + "[]";
-    }
-
-    private static String longFmtNum(float number){
-        if(Float.isInfinite(number)) return number > 0 ? "∞" : "-∞";
-        if(Float.isNaN(number)) return "NaN";
-        if(number == 0f) return "0";
-
-        String sign = number < 0 ? "-" : "";
-        float abs = Math.abs(number);
-
-        if(abs >= 100_000_000f){
-            return sign + Strings.autoFixed(abs / 1_000_000f, 2) + "[gray]" + UI.millions + "[]";
-        }else if(abs >= 1_000_000f){
-            return sign + Strings.autoFixed(abs / 1000f, 1) + "[gray]" + UI.thousands + "[]";
-        }else if(abs >= 100_000f){
-            return sign + Strings.autoFixed(abs / 1000f, 2) + "[gray]" + UI.thousands + "[]";
-        }
-
-        if(abs >= 0.01f){
-            return sign + Strings.autoFixed(abs, 2);
-        }
-
-        if(abs < 0.000_001f) return "0.00";
-        int exponent = (int) Math.floor(Math.log10(abs));
-        float mantissa = (float) (abs / Math.pow(10, exponent));
-        mantissa = Mathf.round(mantissa, 2);
-        return sign + mantissa + "[gray]E" + exponent + "[]";
-    }
-
     @Override
     public boolean outputsItems(){
         return (outputItems != null && outputItems.length > 0) || (randomResults != null && randomResults.length > 0);
@@ -493,7 +474,7 @@ public class OmniCrafter extends GenericCrafter{
                 if(randomResults != null && randomResults.length > 0 && randomOutputItems != null){
                     int total = 0;
                     for(Item output : randomOutputItems) total += items.get(output);
-                    if(total >= randomItemCapacity && !dumpRandomItem) return false;
+                    if(total >= randomCapacity() && !dumpRandomItem) return false;
                 }
             }
 
@@ -624,7 +605,7 @@ public class OmniCrafter extends GenericCrafter{
 
                     // 与原版 Separator 一致: 这种物品已经装满就不再发放;
                     // 开了 dumpRandomItem 时必须继续产出, 多出来的部分由 trimRandomItems() 销毁
-                    if(item != null && (dumpRandomItem || items.get(item) < randomItemCapacity)){
+                    if(item != null && (dumpRandomItem || items.get(item) < randomCapacity())){
                         offload(item);
                     }
                 }
@@ -647,14 +628,14 @@ public class OmniCrafter extends GenericCrafter{
             }
         }
 
-        /** 开了 dumpRandomItem 时, 把随机产物总量压回 randomItemCapacity, 多出来的销毁. */
+        /** 开了 dumpRandomItem 时, 把随机产物总量压回 randomCapacity(), 多出来的销毁. */
         protected void trimRandomItems(){
             if(!dumpRandomItem || randomOutputItems == null) return;
 
             int total = 0;
             for(Item output : randomOutputItems) total += items.get(output);
 
-            int over = total - randomItemCapacity;
+            int over = total - randomCapacity();
             if(over <= 0) return;
 
             for(int i = randomOutputItems.length - 1; i >= 0 && over > 0; i--){

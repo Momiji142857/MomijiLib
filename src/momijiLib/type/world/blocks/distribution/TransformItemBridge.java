@@ -1,7 +1,6 @@
 package momijiLib.type.world.blocks.distribution;
 
 import arc.struct.ObjectMap;
-import arc.util.Log;
 import arc.util.io.Reads;
 import arc.util.io.Writes;
 import mindustry.gen.Building;
@@ -10,6 +9,7 @@ import mindustry.world.ItemBuffer;
 import mindustry.world.blocks.distribution.ItemBridge;
 import mindustry.world.meta.Stat;
 import mindustry.world.meta.StatUnit;
+import momijiLib.util.LocalizedLog;
 
 import static mindustry.Vars.content;
 
@@ -25,6 +25,9 @@ import static mindustry.Vars.content;
  * 停留时间满足后跨桥并立即变成对应的输出物品, 再由输出端 dump 给相邻建筑。<p>
  * 映射表是方块级配置, 不写入存档; 为空时退回原版行为(不过滤、不转化)。
  * Java 里用 {@link #output(Item, Item)} 配置, JSON 里用 {@link #itemMap} 配置。
+ * <p>
+ * 继承关系保持与 {@link ItemBridge} 对齐; 内部缓冲字段与
+ * {@code BufferedItemBridge} 的官方实现保持一致, 仅在此基础上增加输入白名单与跨桥转化.
  *
  * @author Momiji142857
  * @see ItemBridge
@@ -85,7 +88,8 @@ public class TransformItemBridge extends ItemBridge{
 
             int split = entry.indexOf(':');
             if(split <= 0 || split >= entry.length() - 1){
-                Log.warn("[@] Invalid itemMap entry: '@' (expected 'input:output')", name, entry);
+                LocalizedLog.warn("log.momiji-lib.transform-bridge-invalid-item-map",
+                                  "[{0}] Invalid itemMap entry: '{1}' (expected 'input:output')", name, entry);
                 continue;
             }
 
@@ -93,7 +97,8 @@ public class TransformItemBridge extends ItemBridge{
             Item output = content.item(entry.substring(split + 1).trim());
 
             if(input == null || output == null){
-                Log.warn("[@] Unknown item in itemMap entry: '@'", name, entry);
+                LocalizedLog.warn("log.momiji-lib.transform-bridge-unknown-item",
+                    "[{0}] Unknown item in itemMap entry: '{1}'", name, entry);
                 continue;
             }
 

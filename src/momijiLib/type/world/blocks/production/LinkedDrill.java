@@ -86,6 +86,8 @@ public class LinkedDrill extends LinkedBlock{
         ambientSoundVolume = 0.019f;
         envEnabled |= Env.space;
         flags = EnumSet.of(BlockFlag.drill);
+        // 与原版 Drill 一致: 钻头按物品总数限制容量, 不是每种物品各自一份上限.
+        separateItemCapacity = false;
     }
 
     @Override

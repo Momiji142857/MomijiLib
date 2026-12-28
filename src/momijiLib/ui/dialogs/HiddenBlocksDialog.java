@@ -1,101 +1,175 @@
 package momijiLib.ui.dialogs;
 
 import arc.Core;
-import arc.scene.style.TextureRegionDrawable;
+import arc.graphics.Color;
+import arc.scene.Element;
+import arc.scene.style.Drawable;
+import arc.scene.ui.Dialog;
 import arc.scene.ui.ImageButton;
+import arc.scene.ui.Label;
+import arc.scene.ui.Tooltip;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
+import arc.struct.ObjectMap;
 import arc.struct.ObjectSet;
 import arc.struct.Seq;
 import arc.util.Align;
+import mindustry.Vars;
 import mindustry.gen.Icon;
-import mindustry.gen.Tex;
 import mindustry.graphics.Pal;
 import mindustry.type.Category;
 import mindustry.ui.Styles;
 import mindustry.ui.dialogs.BaseDialog;
 import mindustry.world.Block;
+import momijiLib.LibLoad;
+import momijiLib.LibSettings;
+import momijiLib.ui.Highlighter;
 import momijiLib.ui.fragments.PlacementConfig;
-import momijiLib.ui.fragments.PlacementHighlight;
 import momijiLib.ui.fragments.PlacementHook;
 
-import static mindustry.Vars.*;
+import static mindustry.Vars.ui;
 
 /**
- * 强制隐藏建筑名单的两栏编辑界面: 左栏已隐藏, 右栏默认显示, 点击建筑在左右栏间移动.
+ * 强制隐藏建筑名单的编辑界面.
  * <p>
- * 搜索/分类区域、两栏容器和网格按钮布局参考原版
- * {@code mindustry.editor.BannedContentDialog}; 数据源从 {@code Rules.bannedBlocks}
- * 改为本模组的隐藏名单, 并且只在关闭时提交修改 (时机参考原版 {@code PausedDialog} 的
- * {@code rulesDialog.hidden} 回调).
- * <p>
- * 对话框内部只修改工作副本, 不直接写设置; 关闭时如果 {@code dirty} 才调用
- * {@link PlacementConfig#setHiddenBlocks} 并刷新菜单. 批量按钮只作用于当前搜索/分类的筛选结果,
- * 这一语义参考原版 BannedContentDialog 的批量添加按钮.
+ * 左栏为已隐藏建筑, 右栏为未隐藏建筑; 点击建筑在两栏之间移动.
+ * 搜索和分类筛选只影响显示.
+ * 编辑只修改工作副本, 关闭时保存并请求重建建造菜单.
  *
  * @author Momiji142857 (with DeepSeek)
- * @see mindustry.editor.BannedContentDialog
- * @see PlacementConfig
- * @see PlacementHook
- * @since 2026-12-15
+ * @since 2026-12-25
  */
 public class HiddenBlocksDialog extends BaseDialog{
-    /** 网格按钮边长; 排序面板也按它复用单栏宽度. */
+    /** 对话框文本 key 的公共前缀及派生 key. */
+    private static final String
+            keyPrefix = "momiji-lib-hidden-blocks",
+            hiddenHeaderKey = keyPrefix + ".hidden",
+            shownHeaderKey = keyPrefix + ".shown",
+            shownAllKey = keyPrefix + ".shown-all",
+            hideAllKey = keyPrefix + ".hide-all",
+            restoreDefaultKey = keyPrefix + ".restore-default",
+            restoreDefaultTooltipKey = restoreDefaultKey + ".tooltip";
+
+    /** 建筑图标按钮边长. */
     private static final float buttonSize = 50f;
+    /** 按钮内图标边长. */
+    private static final float iconSize = 32f;
 
-    // 与 assets/bundles 中 momiji-lib-hidden-blocks.* key 对应.
-    public static final String titleKey = "momiji-lib-hidden-blocks";
-    public static final String hiddenHeaderKey = titleKey + ".hidden";
-    public static final String shownHeaderKey = titleKey + ".shown";
-    public static final String shownAllKey = titleKey + ".shown-all";
-    public static final String hideAllKey = titleKey + ".hide-all";
-    public static final String restoreDefaultKey = titleKey + ".restore-default";
-    public static final String restoreDefaultTooltipKey = restoreDefaultKey + ".tooltip";
-
-    /** 工作副本; 打开时从配置复制, 关闭时按 dirty 决定是否写回. */
-    private final ObjectSet<Block> contentSet = new ObjectSet<>();
-    /** 左栏（已隐藏）和右栏（默认显示）的网格表格; build() 创建后交给 scroll pane. */
-    private Table selectedTable;
-    private Table deselectedTable;
-    /** 搜索词, 已转小写并压缩空白. */
-    private String contentSearch = "";
-    /** 当前分类筛选; null 表示不过滤. */
-    private Category selectedCategory;
-    /** 当前选中或最近悬停的建筑; 用于图标高亮. */
-    private Block highlightedBlock;
-    /** 当前搜索/分类筛选后的方块, 两栏共用. */
-    private Seq<Block> filteredContent = new Seq<>();
-    /** 工作副本是否有待提交的修改. */
+    /** 正在编辑的工作副本. */
+    private final ObjectSet<Block> hiddenBlocks = new ObjectSet<>();
+    /** 是否有待保存的修改. */
     private boolean dirty;
-    /** 筛选结果里是否分别存在已隐藏/默认显示方块, 控制两个批量按钮的可用状态. */
-    private boolean hasHiddenFiltered;
-    private boolean hasShownFiltered;
 
+    /** 当前搜索词, 已转小写并压缩空白. */
+    private String searchText = "";
+    /** 当前分类, null 表示全部. */
+    private Category selectedCategory;
+    /** 小写搜索文本缓存. */
+    private final ObjectMap<Block, String> searchTextCache = new ObjectMap<>();
+    /** 当前筛选出的已隐藏方块. */
+    private final Seq<Block> hiddenMatches = new Seq<>();
+    /** 当前筛选出的未隐藏方块. */
+    private final Seq<Block> shownMatches = new Seq<>();
+    /** 两侧是否各有可批量移动的筛选结果. */
+    private boolean hasHiddenMatches, hasShownMatches;
+
+    /** 按方块复用的图标按钮. */
+    private final ObjectMap<Block, ImageButton> blockButtons = new ObjectMap<>();
+    /** 两栏的网格表格. */
+    private Table hiddenTable, shownTable;
+    /** 上次构建时的单栏列数. */
+    private int lastPaneColumns = -1;
+    /** 上次构建时是否竖屏. */
+    private boolean lastPortrait;
+
+    /** 高亮当前建造菜单选中的建筑, 以及各状态下的带框背景. */
+    private final Highlighter<Block> highlighter = new Highlighter<>();
+    private final Drawable highlightedUp = highlighter.border(null);
+    private final Drawable highlightedOver = highlighter.border(Styles.clearNonei.over);
+    private final Drawable highlightedDown = highlighter.border(Styles.clearNonei.down);
+
+    /** 全弹窗共享的方块名称提示. */
+    private final BlockTooltip blockTooltip = new BlockTooltip();
+
+    /** 建立对话框并注册关闭, 显示和尺寸变化回调. */
     public HiddenBlocksDialog(){
         super(title());
         addCloseButton();
-        // 恢复默认与底部“返回”同尺寸, 放在“返回”右边;
-        // 悬停文案静态说明范围: 选了分类只恢复该分类, 没选分类恢复全部.
+
         buttons.button(Core.bundle.get(restoreDefaultKey, "Restore Defaults"), Icon.refresh, this::restoreDefaults)
-            .size(210f, 64f)
-            .tooltip(Core.bundle.get(restoreDefaultTooltipKey, """
-                    With a category selected, restores the default hiding for that category.
-                    With no category selected, restores the default hiding for all categories."""), true);
-        // 点击只改工作副本; 关闭或返回时才统一提交.
+               .size(210f, 64f)
+               .tooltip(Core.bundle.get(restoreDefaultTooltipKey,
+                                        "Restores the default hidden state for the selected category.\n" +
+                                                "With no category selected, restores it for all categories."), true);
+
         hidden(this::commitChanges);
+        hidden(this::hideTooltip);
+
         shown(this::build);
-        resized(this::build);
+        resized(this::rebuildOnResize);
     }
 
-    /** 设置按钮和对话框标题共用的本地化文案. */
+    /** 设置按钮和对话框共用的标题. */
     public static String title(){
-        return Core.bundle.get(titleKey, "Force Hide Blocks");
+        return Core.bundle.get(keyPrefix, "Hidden Blocks");
     }
 
-    /**
-     * 当前屏幕/缩放下隐藏面板单栏可容纳的列数.
-     * 与 {@link #buttonSize} 配合可得到单栏的未缩放宽度.
-     */
+    /** 从当前配置取得工作副本, 再显示对话框. */
+    @Override
+    public Dialog show(){
+        hiddenBlocks.clear();
+        hiddenBlocks.addAll(PlacementConfig.getHiddenBlocks());
+
+        searchText = "";
+        selectedCategory = null;
+        hiddenMatches.clear();
+        shownMatches.clear();
+        searchTextCache.clear();
+        hasHiddenMatches = hasShownMatches = false;
+
+        // 只取打开时的建造菜单选择, 不作为每帧更新的目标.
+        highlighter.clear();
+        if(LibSettings.highlightSelectedEnabled() && Vars.control != null && Vars.control.input != null
+                && Vars.control.input.block != null){
+            highlighter.set(Vars.control.input.block);
+        }
+        dirty = false;
+        LibLoad.testLog(HiddenBlocksDialog.class, "打开: 隐藏 @ 个", hiddenBlocks.size);
+        return super.show();
+    }
+
+    /** 有修改时保存名单并请求重建建造菜单. */
+    private void commitChanges(){
+        if(!dirty) return;
+
+        PlacementConfig.saveHiddenBlocks(hiddenBlocks);
+        LibLoad.testLog(HiddenBlocksDialog.class, "保存隐藏名单: @ 个方块", hiddenBlocks.size);
+        dirty = false;
+        PlacementHook.refresh();
+    }
+
+    /** 内容重载后清空按钮和搜索缓存, 丢弃旧方块引用. */
+    public void clearCache(){
+        blockButtons.clear();
+        searchTextCache.clear();
+        blockTooltip.reset();
+        if(!isShown()){
+            hiddenBlocks.clear();
+            hiddenMatches.clear();
+            shownMatches.clear();
+            hasHiddenMatches = hasShownMatches = false;
+            hiddenTable = null;
+            shownTable = null;
+            cont.clear();
+        }
+    }
+
+    /** 关闭时收起共享提示, 避免容器残留在场景中. */
+    private void hideTooltip(){
+        blockTooltip.hide();
+    }
+
+    /** 隐藏面板单栏可容纳的列数. */
     public static int paneColumns(){
         if(Core.graphics.isPortrait()){
             return Math.max(4, (int)((Core.graphics.getWidth() / Scl.scl() - 100f) / buttonSize));
@@ -103,43 +177,39 @@ public class HiddenBlocksDialog extends BaseDialog{
         return Math.max(4, (int)((Core.graphics.getWidth() / Scl.scl() - 300f) / buttonSize / 2));
     }
 
-    /** 隐藏面板单栏的未缩放宽度; 排序面板用它保持一致. */
+    /** 单栏的未缩放宽度. */
     public static float paneWidth(){
         return paneColumns() * buttonSize;
     }
 
-    /** 用配置快照打开对话框; 之后的编辑只作用于工作副本. */
-    public void show(ObjectSet<Block> contentSet){
-        this.contentSet.clear();
-        this.contentSet.addAll(contentSet);
-        highlightedBlock = PlacementHighlight.highlightedBlock();
-        if(highlightedBlock != null){
-            // 目标所在分类自动成为当前分类.
-            selectedCategory = highlightedBlock.category;
-        }
-        dirty = false;
-        show();
+    /** 只在单栏列数或横竖屏状态变化时重建, 避免窗口缩放时整表重建. */
+    private void rebuildOnResize(){
+        int columns = paneColumns();
+        boolean portrait = Core.graphics.isPortrait();
+        if(columns == lastPaneColumns && portrait == lastPortrait) return;
+        build();
     }
 
-    /** 重建整个对话框布局; 搜索/分类与两栏网格结构参考原版 BannedContentDialog. */
+    /** 重建对话框内容. */
     private void build(){
+        lastPaneColumns = paneColumns();
+        lastPortrait = Core.graphics.isPortrait();
         cont.clear();
-        selectedTable = new Table();
-        deselectedTable = new Table();
 
-        var cell = cont.table(t -> {
+        var filters = cont.table(t -> {
             t.table(s -> {
-                s.label(() -> "@search").padRight(10);
-                var field = s.field(contentSearch, value -> {
-                    contentSearch = value.trim().replaceAll(" +", " ").toLowerCase();
+                s.add("@search").padRight(10);
+                var field = s.field(searchText, value -> {
+                    searchText = PlacementDialogUtils.normalizeSearch(value);
                     refilterTables();
                 }).get();
                 s.button(Icon.cancel, Styles.emptyi, () -> {
-                    contentSearch = "";
+                    searchText = "";
                     field.setText("");
                     refilterTables();
                 }).padLeft(10f).size(35f);
             });
+
             t.row();
             t.table(c -> {
                 c.marginTop(8f);
@@ -153,163 +223,195 @@ public class HiddenBlocksDialog extends BaseDialog{
                 c.add("").padRight(4f);
             }).center();
         });
-        cont.row();
-        if(!Core.graphics.isPortrait()) cell.colspan(2);
 
-        cont.table(table -> {
-            table.add(Core.bundle.get(hiddenHeaderKey, "Hidden")).color(Pal.accent).padBottom(-1).top().row();
-            table.image().color(Pal.accent).height(3f).padBottom(5f).fillX().expandX().top().row();
-            table.pane(table2 -> selectedTable = table2).fill().expand().row();
-            table.button(Core.bundle.get(shownAllKey, "Show All"), Icon.add, this::showAll)
-                .disabled(button -> !hasHiddenFiltered).padTop(10f).bottom().fillX();
+        cont.row();
+        // 横屏时两栏并排, 筛选区横跨两栏.
+        if(!Core.graphics.isPortrait()) filters.colspan(2);
+
+        // 原版禁用内容栏使用的标题颜色.
+        var hiddenColor = Color.valueOf("f25555");
+
+        cont.table(left -> {
+            left.add(Core.bundle.get(hiddenHeaderKey, "Hidden"))
+                .color(hiddenColor).padBottom(-1).top().row();
+            left.image().color(hiddenColor).height(3f).padBottom(5f).fillX().expandX().top().row();
+            left.pane(table -> hiddenTable = table).fill().expand().row();
+            left.button(Core.bundle.get(shownAllKey, "Show All"), Icon.add, this::showAll)
+                .disabled(button -> !hasHiddenMatches).padTop(10f).bottom().fillX();
         }).fill().expandY().uniform();
 
         if(Core.graphics.isPortrait()) cont.row();
 
-        var cell2 = cont.table(table -> {
-            table.add(Core.bundle.get(shownHeaderKey, "Shown by Default")).color(Pal.accent).padBottom(-1).top().row();
-            table.image().color(Pal.accent).height(3f).padBottom(5f).fillX().expandX().top().row();
-            table.pane(table2 -> deselectedTable = table2).fill().expand().row();
-            table.button(Core.bundle.get(hideAllKey, "Force Hide All"), Icon.add, this::hideAll)
-                .disabled(button -> !hasShownFiltered).padTop(10f).bottom().fillX();
+        var shownPanel = cont.table(right -> {
+            right.add(Core.bundle.get(shownHeaderKey, "Shown"))
+                 .color(Pal.accent).padBottom(-1).top().row();
+            right.image().color(Pal.accent).height(3f).padBottom(5f).fillX().expandX().top().row();
+            right.pane(table -> shownTable = table).fill().expand().row();
+            right.button(Core.bundle.get(hideAllKey, "Hide All"), Icon.add, this::hideAll)
+                 .disabled(button -> !hasShownMatches).padTop(10f).bottom().fillX();
         }).fill().expandY().uniform();
 
         if(Core.graphics.isPortrait()){
-            cell2.padTop(10f);
+            shownPanel.padTop(10f);
         }else{
-            cell2.padLeft(10f);
+            shownPanel.padLeft(10f);
         }
 
+        // 两栏表格已经创建, 填充当前筛选结果.
         refilterTables();
     }
 
-    /** 按当前搜索词和分类重新筛选方块, 再重建两栏. */
-    private void refilterTables(){
-        filteredContent = content.blocks().select(this::matches);
-        rebuildTables();
-    }
-
-    /** 用当前筛选结果重建两栏, 同时更新两个批量按钮的可用状态. */
-    private void rebuildTables(){
-        hasHiddenFiltered = false;
-        hasShownFiltered = false;
-        for(Block block : filteredContent){
-            if(contentSet.contains(block)){
-                hasHiddenFiltered = true;
-            }else{
-                hasShownFiltered = true;
-            }
-            if(hasHiddenFiltered && hasShownFiltered) break;
-        }
-        rebuildTable(selectedTable, true);
-        rebuildTable(deselectedTable, false);
-    }
-
-    /** 搜索同时匹配本地化名和内部名; 分类为空时不做分类限制. */
-    private boolean matches(Block block){
-        if(selectedCategory != null && block.category != selectedCategory) return false;
-        if(contentSearch.isEmpty()) return true;
-
-        String name = block.localizedName == null ? block.name : block.localizedName;
-        return name.toLowerCase().contains(contentSearch) || block.name.toLowerCase().contains(contentSearch);
-    }
-
-    /**
-     * 按当前筛选结果重建一侧网格; isSelected 为 true 时显示已隐藏 (对应原版 BannedContentDialog
-     * 的 selectedTable), 为 false 时显示默认显示. 网格列数计算和空列表占位参考原版.
-     */
-    private void rebuildTable(Table table, boolean isSelected){
+    /** 清空旧摆放, 把一份方块列表放入指定网格. */
+    private void rebuildTable(Table table, Seq<? extends Block> blocks){
         table.clear();
         table.left();
 
         int cols = paneColumns();
         int i = 0;
-        for(Block block : filteredContent){
-            if(contentSet.contains(block) != isSelected) continue;
-
-            addBlockButton(table, block, !isSelected);
+        for(Block block : blocks){
+            addBlockButton(table, block);
             if(++i % cols == 0) table.row();
         }
 
         if(i == 0){
-            table.add("@empty").width(buttonSize * cols).padBottom(5f).get().setAlignment(Align.center);
+            table.add("@empty")
+                 .width(buttonSize * cols)
+                 .padBottom(5f)
+                 .get().setAlignment(Align.center);
         }
     }
 
-    /** 生成图标按钮; 图标缺失时用 cancel 占位, 名称缺失时退回内部名. */
-    private void addBlockButton(Table table, Block block, boolean hide){
-        var region = block.uiIcon;
-        ImageButton button;
-        if(region != null && region.found()){
-            button = new ImageButton(Tex.whiteui, Styles.clearNonei);
-            button.getStyle().imageUp = new TextureRegionDrawable(region);
+    /** 取得或创建方块按钮, 更新高亮样式并加入表格. */
+    private void addBlockButton(Table table, Block block){
+        ImageButton button = blockButtons.get(block);
+        boolean created = button == null;
+
+        // 外观和点击监听只在首次创建时设置.
+        if(created){
+            button = PlacementDialogUtils.createBlockButton(block, iconSize);
+            button.clicked(() -> setHidden(block, !hiddenBlocks.contains(block)));
+            button.userObject = block;
+            button.addListener(blockTooltip);
+            blockButtons.put(block, button);
+        }else if(button.parent != null){
+            button.remove();
+        }
+
+        // 按钮会跨筛选和两栏复用, 每次都要重新选择三个状态的背景.
+        if(highlighter.contains(block)){
+            PlacementDialogUtils.setBlockBackground(button, highlightedUp, highlightedOver, highlightedDown);
         }else{
-            button = new ImageButton(Icon.cancel, Styles.clearNonei);
-        }
-        button.resizeImage(8 * 4f);
-        button.clicked(() -> setHidden(block, hide));
-        if(block == highlightedBlock){
-            // 只给目标按钮换状态背景, ImageButton 构造时复制了样式, 不影响其他方块.
-            var style = button.getStyle();
-            style.up = PlacementHighlight.accentBorder(style.up);
-            style.over = PlacementHighlight.accentBorder(style.over);
-            style.down = PlacementHighlight.accentBorder(style.down);
+            PlacementDialogUtils.setBlockBackground(button, Styles.clearNonei.up, Styles.clearNonei.over, Styles.clearNonei.down);
         }
 
-        String name = block.localizedName == null ? block.name : block.localizedName;
-        table.add(button).size(buttonSize).tooltip(name, true);
+        table.add(button).size(buttonSize);
     }
 
-    /**
-     * 把工作副本的隐藏状态恢复为默认规则.
-     * 选择了分类时只处理该分类; 未选择分类 (显示全部) 时处理全部分类.
-     */
-    private void restoreDefaults(){
-        for(Block block : content.blocks()){
-            if(selectedCategory != null && block.category != selectedCategory) continue;
+    /** 是否同时符合当前搜索词和分类. */
+    private boolean matches(Block block){
+        if(selectedCategory != null && block.category != selectedCategory) return false;
+        return PlacementDialogUtils.matchesSearch(searchTextCache, block, searchText);
+    }
 
-            if(PlacementConfig.isDefaultHidden(block)){
-                contentSet.add(block);
+    /** 按当前搜索和分类重新生成两栏工作列表. */
+    private void refilterTables(){
+        hiddenMatches.clear();
+        shownMatches.clear();
+
+        for(Block block : Vars.content.blocks()){
+            if(!matches(block)) continue;
+            if(hiddenBlocks.contains(block)){
+                hiddenMatches.add(block);
             }else{
-                contentSet.remove(block);
+                shownMatches.add(block);
             }
         }
 
-        dirty = true;
-        rebuildTables();
+        hasHiddenMatches = !hiddenMatches.isEmpty();
+        hasShownMatches = !shownMatches.isEmpty();
+
+        rebuildTable(hiddenTable, hiddenMatches);
+        rebuildTable(shownTable, shownMatches);
     }
 
-    /** 只修改工作副本并标脏, 不直接写设置; 真正写入在 commitChanges(). */
+    /** 设置一个方块是否隐藏, 只修改工作副本. */
     private void setHidden(Block block, boolean hide){
-        if(hide){
-            contentSet.add(block);
-        }else{
-            contentSet.remove(block);
+        boolean changed = hide ? hiddenBlocks.add(block) : hiddenBlocks.remove(block);
+        if(!changed) return;
+
+        dirty = true;
+        refilterTables();
+    }
+
+    /** 把左侧当前筛选出的隐藏方块全部移回显示栏. */
+    private void showAll(){
+        boolean changed = false;
+        for(int i = 0; i < hiddenMatches.size; i++){
+            changed |= hiddenBlocks.remove(hiddenMatches.get(i));
         }
 
+        if(!changed) return;
         dirty = true;
-        rebuildTables();
+        LibLoad.testLog(HiddenBlocksDialog.class, "全部显示: 剩余隐藏 @ 个", hiddenBlocks.size);
+        refilterTables();
     }
 
-    /** 只把当前筛选结果移回默认显示栏; 不在当前筛选里的隐藏项不受影响. */
-    private void showAll(){
-        contentSet.removeAll(filteredContent);
-        dirty = true;
-        rebuildTables();
-    }
-
-    /** 只把当前筛选结果加入隐藏栏; 不在当前筛选里的方块保持原样. */
+    /** 把右侧当前筛选出的未隐藏方块全部加入隐藏名单. */
     private void hideAll(){
-        contentSet.addAll(filteredContent);
+        int before = hiddenBlocks.size;
+        hiddenBlocks.addAll(shownMatches);
+
+        if(hiddenBlocks.size == before) return;
         dirty = true;
-        rebuildTables();
+        LibLoad.testLog(HiddenBlocksDialog.class, "全部隐藏: 新增 @ 个, 共 @ 个",
+                hiddenBlocks.size - before, hiddenBlocks.size);
+        refilterTables();
     }
 
-    /** 对话框关闭时提交: 只有发生过修改才写 Core.settings 并请求重建菜单. */
-    private void commitChanges(){
-        if(!dirty) return;
-        dirty = false;
-        PlacementConfig.setHiddenBlocks(contentSet);
-        PlacementHook.refresh();
+    /** 把所选分类, 或全部内容, 恢复为默认隐藏状态. */
+    private void restoreDefaults(){
+        boolean changed = false;
+
+        for(Block block : Vars.content.blocks()){
+            if(selectedCategory != null && block.category != selectedCategory) continue;
+
+            if(PlacementConfig.isDefaultHidden(block)){
+                changed |= hiddenBlocks.add(block);
+            }else{
+                changed |= hiddenBlocks.remove(block);
+            }
+        }
+
+        if(changed){
+            dirty = true;
+            LibLoad.testLog(HiddenBlocksDialog.class, "恢复默认: 分类 = @, 隐藏 @ 个",
+                    selectedCategory == null ? "全部" : selectedCategory, hiddenBlocks.size);
+            refilterTables();
+        }
+    }
+
+    /** 共享的方块名称提示, 按悬停或按下的按钮更新文字. */
+    private static class BlockTooltip extends Tooltip{
+        private final Label label;
+
+        private BlockTooltip(){
+            super(t -> t.add(""));
+            allowMobile = true;
+            label = (Label)container.getChildren().first();
+        }
+
+        @Override
+        public void show(Element element, float x, float y){
+            if(element.userObject instanceof Block block){
+                label.setText(PlacementDialogUtils.displayName(block));
+            }
+            super.show(element, x, y);
+        }
+
+        /** 收起提示并断开对最后悬停按钮的引用. */
+        void reset(){
+            hide();
+            targetActor = null;
+        }
     }
 }

@@ -1,4 +1,4 @@
-package test;
+package momijiLib.test;
 
 import mindustry.content.*;
 import mindustry.entities.effect.RadialEffect;

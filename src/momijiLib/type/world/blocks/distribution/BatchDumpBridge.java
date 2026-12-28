@@ -1,9 +1,11 @@
 package momijiLib.type.world.blocks.distribution;
 
-import arc.util.Log;
 import mindustry.gen.Building;
 import mindustry.type.Item;
 import mindustry.world.blocks.distribution.ItemBridge;
+import mindustry.world.meta.Stat;
+import mindustry.world.meta.StatUnit;
+import momijiLib.util.LocalizedLog;
 
 import static mindustry.Vars.content;
 
@@ -26,7 +28,7 @@ public class BatchDumpBridge extends ItemBridge{
     public int dumpBudget = 128;
     /** 每秒调用 dump(Item) 的最大次数. 默认 60. */
     public int dumpPerSecond = 60;
-    /** 统计显示 (物品/秒). 目前没有实际作用 */
+    /** 统计显示 (物品/秒); <=0 时在 init() 中按 transportTime 推导. */
     public float displayedSpeed = -1f;
 
     public BatchDumpBridge(String name){
@@ -42,7 +44,9 @@ public class BatchDumpBridge extends ItemBridge{
         if(transportTime <= 0f){
             if(speed < 0f){
                 transportTime = 2f;
-                Log.err("[BatchDumpBridge] Block '@' has neither transportTime nor speed configured. " + "Fallback to transportTime=2f (30 items/s). Please set one of them explicitly.", name);
+                LocalizedLog.err("log.momiji-lib.batch-dump-bridge-missing-speed",
+                                 "[BatchDumpBridge] Block '{0}' has neither transportTime nor speed configured. Falling back to transportTime=2f (30 items/s). Please set one of them explicitly.",
+                                 name);
             }else{
                 transportTime = (speed == 0f) ? Float.MAX_VALUE : 1f / speed;
             }
@@ -52,6 +56,15 @@ public class BatchDumpBridge extends ItemBridge{
         }
 
         super.init();
+    }
+
+    @Override
+    public void setStats(){
+        super.setStats();
+        // 显式配置了 displayedSpeed 就按配置显示, 否则使用 init() 根据 transportTime 计算出的值.
+        // ItemBridge.setStats() 已按 transportTime 加过一条 itemsMoved, 这里先移除, 避免重复/数值不一致.
+        stats.remove(Stat.itemsMoved);
+        stats.add(Stat.itemsMoved, displayedSpeed, StatUnit.itemsSecond);
     }
 
     public class BatchDumpBridgeBuild extends ItemBridgeBuild{

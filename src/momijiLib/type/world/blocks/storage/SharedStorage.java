@@ -31,20 +31,23 @@ import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 
-import static mindustry.Vars.content;
+import static mindustry.Vars.*;
 
 /**
  * 全图同队同种建筑共享同一份物品与液体库存的存储方块.<p>
- * 库存: 每种建筑、每个队伍各一个池, 池的容量由 JSON 的 {@link #itemCapacity}/{@link #liquidCapacity} 决定,
- * 建筑数量只增加接入点, 不增加容量; 因此拆掉所有建筑后池内物品仍然保留 (末影箱语义).<br>
+ * 库存: 每种建筑、每个队伍默认各一个池; 同一模组的不同建筑在 JSON 中填写相同的非空
+ * {@link #storageSuffix} 后共用同一个池. 池的容量由当前访问建筑所属方块的
+ * {@link #itemCapacity}/{@link #liquidCapacity} 决定, 因此共用池的建筑应配置相同的容量口径.
+ * 建筑数量只增加接入点, 不增加容量; 拆掉所有建筑后池内物品仍然保留 (末影箱语义).<br>
  * 物品计数口径沿用原版 {@link #separateItemCapacity}: true = 每种物品各自上限, false = 所有物品总数上限.<br>
  * 速率: 每栋建筑有独立的输入/输出预算, 按每秒速率补充; 输入在 {@code acceptItem/acceptLiquid} 处拦截,
  * 输出在 {@code removeStack}/{@code itemTaken} 与主动 dump 时扣除.<br>
  * 输出: 默认主动向相邻建筑推送, 也可被装卸器/管道按同一输出预算抽取; 可通过
  * {@link #outputItems}/{@link #outputLiquids} 关闭主动推送.<p>
- * 存档: 每个建筑仍会写一份共享模块作为兜底; 另外注册自定义存档块
- * {@code momijilib-shared-storage}, 保证拆光建筑后池子仍能保存.<p>
- * 本类不依赖 momijiLib 的其他类, 可直接搬入主目录.
+ * 存档: 每个建筑仍会写一份共享模块作为兜底; 另外由 {@code momijiLib.LibLoad.loadContent(owner)} 按宿主调用
+ * {@link #registerSaveChunk(String)}, 以 {@code shared-storage-宿主内部名} 注册每个模组自己的
+ * 自定义存档块, 保证拆光建筑后池子仍能保存.<p>
+ * 本类不依赖 MomijiLib 的其他类, 可直接搬入主目录.
  *
  * @author Momiji142857
  * @see StorageBlock
@@ -66,31 +69,46 @@ public class SharedStorage extends StorageBlock{
     public boolean outputLiquids = true;
     /** 是否接受任意液体; false 时只在当前液体匹配或罐子几乎为空时接受, 与路由器一致. */
     public boolean acceptAnyLiquid = false;
+    /**
+     * 可选的共享池后缀. 同一模组内, 后缀相同的不同 SharedStorage 建筑共用物品与液体库存;
+     * 空字符串或 null 时按建筑内容名各自独立. 后缀区分大小写, 不拼入自定义存档块名.
+     */
+    public String storageSuffix = "";
+    /** 缓存后的池标识; 避免 updateTile() 每 tick 拼接 storageKey()/网络 key 产生垃圾. */
+    private String poolKey;
 
-    /** 每个 (队伍, 建筑名) 一个池; 键见 {@link Network#makeKey(int, String)}. */
+    /** 每个 (队伍, 池标识) 一个池; 键见 {@link Network#makeKey(int, String)}. */
     static final ObjectMap<String, Network> networks = new ObjectMap<>();
-    /** 自定义存档块只注册一次. */
+    /** 每个副本的自定义存档块只注册一次; 存档块名由宿主决定. */
     private static boolean saveRegistered;
 
-    static{
-        registerSaveChunk();
-    }
-
     /**
-     * 注册全局池的存档块与清空事件. 类加载时自动调用; 也可以在 LibLoad.init() 里手动调用,
-     * 重复调用无副作用.
+     * 注册本宿主的全局池存档块与清空事件. 由 {@code momijiLib.LibLoad.loadContent(owner)} 在宿主注册类型后调用;
+     * 每个副本只注册一次, 重复调用无副作用.
+     *
+     * @param chunkName 该宿主的自定义存档块名, 格式为 {@code shared-storage-宿主内部名}.
      */
-    public static void registerSaveChunk(){
+    public static void registerSaveChunk(String chunkName){
         if(saveRegistered) return;
         saveRegistered = true;
 
-        SaveVersion.addCustomChunk("momijilib-shared-storage", new SharedStorageChunk());
+        SaveVersion.addCustomChunk(chunkName, new SharedStorageChunk());
         //读档/进服时 beginMapLoad 早于建筑重建; 新地图也从这里开始
         Events.on(WorldLoadBeginEvent.class, e -> networks.clear());
         //endMapLoad 在重建 proximity 之前触发, 覆盖 begin 未触发的进服路径
         Events.on(WorldLoadEndEvent.class, e -> networks.clear());
         //返回菜单/新游戏时兜底清空
         Events.on(ResetEvent.class, e -> networks.clear());
+    }
+
+    /** 返回本建筑参与共享池分组的标识, 避免默认建筑名与显式后缀发生键冲突. */
+    private String storageKey(){
+        return poolKey != null ? poolKey : (poolKey = computePoolKey());
+    }
+
+    private String computePoolKey(){
+        String suffix = storageSuffix;
+        return suffix == null || suffix.isEmpty() ? "block:" + name : "suffix:" + suffix;
     }
 
     public SharedStorage(String name){
@@ -112,6 +130,12 @@ public class SharedStorage extends StorageBlock{
         //JSON 应显式覆盖这两个值; 这里给一个安全默认, 避免 liquidCapacity 为 -1
         itemCapacity = 1000;
         liquidCapacity = 1000f;
+    }
+
+    @Override
+    public void init(){
+        poolKey = computePoolKey();
+        super.init();
     }
 
     @Override
@@ -142,24 +166,40 @@ public class SharedStorage extends StorageBlock{
         }
     }
 
-    /** 一个 (队伍, 建筑) 的共享池. */
+    /** 一个 (队伍, 池标识) 的共享池. */
     static class Network{
         final int teamId;
-        final String blockName;
+        final String pool;
         final String key;
         ItemModule items;
         LiquidModule liquids;
+        /** 当前有库存的液种; 供 dumpLiquids 只遍历非空液种, 避免每 tick 扫全部液种. */
+        final Seq<Liquid> activeLiquids = new Seq<>();
 
-        Network(int teamId, String blockName, ItemModule items, LiquidModule liquids){
+        Network(int teamId, String pool, ItemModule items, LiquidModule liquids){
             this.teamId = teamId;
-            this.blockName = blockName;
-            this.key = makeKey(teamId, blockName);
+            this.pool = pool;
+            this.key = makeKey(teamId, pool);
             this.items = items;
             this.liquids = liquids;
+            rebuildActiveLiquids();
         }
 
-        static String makeKey(int teamId, String blockName){
-            return teamId + "|" + blockName;
+        static String makeKey(int teamId, String pool){
+            return teamId + "|" + pool;
+        }
+
+        /** 液体入库/读档/覆盖后登记; 已登记过的液种不会重复加入. */
+        void trackLiquid(Liquid liquid){
+            if(liquids.get(liquid) > 0.0001f && !activeLiquids.contains(liquid)){
+                activeLiquids.add(liquid);
+            }
+        }
+
+        /** 读档或接管已有的液体模块后, 按实际库存重建非空液种表. */
+        void rebuildActiveLiquids(){
+            activeLiquids.clear();
+            liquids.each((liquid, amount) -> activeLiquids.add(liquid));
         }
     }
 
@@ -169,6 +209,8 @@ public class SharedStorage extends StorageBlock{
 
         /** 本建筑独立的输入/输出预算, 单位分别为物品个、液体单位. */
         protected float itemInBudget, itemOutBudget, liquidInBudget, liquidOutBudget;
+        /** 多液种池的输出轮询起点, 避免排在前面的液种每 tick 吃光小预算. */
+        private int liquidDumpCursor;
 
         @Override
         public void onProximityUpdate(){
@@ -183,8 +225,11 @@ public class SharedStorage extends StorageBlock{
             float dt = delta() / 60f;
             itemInBudget = refill(itemInBudget, itemInputRate, dt);
             itemOutBudget = refill(itemOutBudget, itemOutputRate, dt);
+            // 输入预算可累计到 rate: 管道 timerFlow 可能隔帧供液, 每帧补多少用多少会丢预算导致速率减半;
+            // 接收端仍只按 min(flow, 当前预算) 取液, 不会产生负预算/欠账.
             liquidInBudget = refill(liquidInBudget, liquidInputRate, dt);
-            liquidOutBudget = refill(liquidOutBudget, liquidOutputRate, dt);
+            // 主动输出每 tick 都执行, 输出预算只按一帧的量补充, 避免堵塞解除后一次性喷出存量.
+            liquidOutBudget = refillLiquid(liquidOutBudget, liquidOutputRate, dt);
 
             if(outputItems) dumpItems();
             if(outputLiquids) dumpLiquids();
@@ -201,20 +246,21 @@ public class SharedStorage extends StorageBlock{
         protected void ensureNetwork(){
             if(team == null || block == null) return;
 
-            String key = Network.makeKey(team.id, block.name);
+            String pool = storageKey();
             //networks 可能被 WorldLoadBegin/End 事件清空, 必须确认表里仍然是同一个对象
-            if(network != null && network.key.equals(key) && networks.get(key) == network){
+            if(network != null && network.teamId == team.id && network.pool.equals(pool) && networks.get(network.key) == network){
                 if(items != network.items) items = network.items;
                 if(liquids != network.liquids) liquids = network.liquids;
                 return;
             }
 
+            String key = Network.makeKey(team.id, pool);
             Network found = networks.get(key);
             if(found == null){
                 //首次加入/网络被清空后重建时, 把自己的模块交给网络 (读档时里面已有存档数据);
                 //换队导致的换池则不能继承旧池, 用空模块另起
                 boolean adopt = network == null || network.key.equals(key);
-                found = new Network(team.id, block.name,
+                found = new Network(team.id, pool,
                     adopt ? items : new ItemModule(),
                     adopt ? liquids : new LiquidModule());
                 networks.put(key, found);
@@ -230,6 +276,14 @@ public class SharedStorage extends StorageBlock{
             if(rate < 0f) return Float.MAX_VALUE;
             if(rate <= 0f) return 0f;
             return Math.min(Math.max(rate, 1f), budget + rate * dt);
+        }
+
+        /** 液体预算每 tick 最多累积一帧的量, 使输出按帧平滑推进而不是堵塞后突释. */
+        float refillLiquid(float budget, float rate, float dt){
+            if(rate < 0f) return Float.MAX_VALUE;
+            if(rate <= 0f) return 0f;
+            float add = rate * dt;
+            return Math.min(add, budget + add);
         }
 
         @Override
@@ -323,18 +377,35 @@ public class SharedStorage extends StorageBlock{
             if(source instanceof SharedStorageBuild b && b.sameNetwork(this)) return false;
             if(!(acceptAnyLiquid || liquids.current() == liquid || liquids.currentAmount() < 0.2f)) return false;
 
-            return liquids.get(liquid) < block.liquidCapacity && liquidInBudget > 0.001f;
+            return liquids.get(liquid) < block.liquidCapacity && liquidInBudget > 0f;
         }
 
         @Override
         public void handleLiquid(Building source, Liquid liquid, float amount){
             if(liquids == null) return;
 
-            float add = Math.min(amount, block.liquidCapacity - liquids.get(liquid));
-            if(add <= 0f) return;
+            float room = Math.max(0f, block.liquidCapacity - liquids.get(liquid));
+            float add = Math.min(amount, room);
 
-            liquids.add(liquid, add);
-            liquidInBudget = Math.max(0f, liquidInBudget - add);
+            // 上游 moveLiquid()/transferLiquid() 会按完整 flow 从来源 remove() 液体;
+            // 这里只接收本 tick 预算允许的量, 剩余部分直接退回来源的液体模块, 避免液量凭空消失或欠账脉冲.
+            float allowed = Math.max(0f, add);
+            if(liquidInputRate > 0f && source != null){
+                allowed = Math.min(allowed, Math.max(0f, liquidInBudget));
+            }
+            float excess = amount - allowed;
+            if(excess > 0f && source != null && source != this && source.liquids != null && source.liquids != liquids){
+                // 用 set() 归还数量而不是 add(): add() 会把正数增量记入 LiquidModule 的流量显示,
+                // 退回去的液体不是来源的实际输入, 否则上游流量表会被虚报成几千每秒.
+                source.liquids.set(liquid, source.liquids.get(liquid) + excess);
+            }
+            if(allowed <= 0f) return;
+
+            liquids.add(liquid, allowed);
+            if(network != null) network.trackLiquid(liquid);
+            if(liquidInputRate > 0f && source != null){
+                liquidInBudget = Math.max(0f, liquidInBudget - allowed);
+            }
         }
 
         @Override
@@ -348,9 +419,10 @@ public class SharedStorage extends StorageBlock{
             return to != null && to.team == team && !sameNetwork(to);
         }
 
-        /** 是否与本建筑属于同一个共享池. 同队同种建筑一定同池. */
+        /** 是否与本建筑属于同一个共享池. 同队且池标识相同才算同池. */
         public boolean sameNetwork(Building other){
-            return other instanceof SharedStorageBuild b && b.block == block && b.team == team;
+            return other instanceof SharedStorageBuild b && b.team == team
+                && ((SharedStorage)b.block).storageKey().equals(storageKey());
         }
 
         /**
@@ -389,43 +461,65 @@ public class SharedStorage extends StorageBlock{
         public void dumpLiquid(Liquid liquid, float scaling, int outputDir){
             if(liquids == null || liquidOutputRate == 0f || liquidOutBudget <= 0f) return;
 
-            float before = liquids.get(liquid);
-            super.dumpLiquid(liquid, scaling, outputDir);
-            float moved = before - liquids.get(liquid);
+            // 与原版 Building.dumpLiquid() 相同的分流逻辑, 只是把每次转移量额外限制在本 tick 剩余预算内,
+            // 避免原版一次搬走大量液体后预算被透支.
+            int dump = this.cdump;
 
-            if(moved > 0f && liquidOutputRate > 0f){
-                liquidOutBudget -= moved;
-            }
-        }
+            if(liquids.get(liquid) <= 0.0001f) return;
 
-        /** 主动输出液体: 遍历所有有库存的液体与相邻建筑, 按邻居余量与本建筑预算推进. */
-        protected void dumpLiquids(){
-            if(liquids == null || liquidOutBudget <= 0f) return;
+            if(!net.client() && state.isCampaign() && team == state.rules.defaultTeam) liquid.unlock();
 
-            for(Liquid liquid : content.liquids()){
-                if(liquids.get(liquid) <= 0.0001f) continue;
+            for(int i = 0; i < proximity.size && liquidOutBudget > 0f; i++){
+                incrementDump(proximity.size);
 
-                for(int i = 0; i < proximity.size && liquidOutBudget > 0f; i++){
-                    Building other = proximity.get(i);
-                    if(other == null || other == this) continue;
+                Building other = proximity.get((i + dump) % proximity.size);
+                if(outputDir != -1 && (outputDir + rotation) % 4 != relativeTo(other)) continue;
 
-                    other = other.getLiquidDestination(this, liquid);
-                    if(other == null || other == this || other.team != team || other.liquids == null || !other.block.hasLiquids) continue;
-                    if(!canDumpLiquid(other, liquid) || !other.acceptLiquid(this, liquid)) continue;
+                other = other.getLiquidDestination(self(), liquid);
 
-                    float room = other.block.liquidCapacity - other.liquids.get(liquid);
-                    if(room <= 0.0001f) continue;
+                if(other != null && other.block.hasLiquids && canDumpLiquid(other, liquid) && other.liquids != null){
+                    float ofract = other.liquids.get(liquid) / other.block.liquidCapacity;
+                    float fract = liquids.get(liquid) / block.liquidCapacity;
 
-                    float amount = Math.min(Math.min(liquidOutBudget, liquids.get(liquid)), room);
-                    if(amount <= 0.0001f) continue;
+                    if(ofract < fract){
+                        float requested = (fract - ofract) * block.liquidCapacity / scaling;
+                        float flow = Math.min(requested, liquidOutBudget);
+                        flow = Math.min(flow, other.block.liquidCapacity - other.liquids.get(liquid));
 
-                    other.handleLiquid(this, liquid, amount);
-                    liquids.remove(liquid, amount);
-                    liquidOutBudget -= amount;
+                        if(flow > 0f && other.acceptLiquid(self(), liquid)){
+                            float before = liquids.get(liquid);
+                            other.handleLiquid(self(), liquid, flow);
+                            liquids.remove(liquid, flow);
+                            float moved = before - liquids.get(liquid);
+                            if(liquidOutputRate > 0f && moved > 0f) liquidOutBudget -= moved;
+                        }
+                    }
                 }
             }
 
-            if(liquidOutBudget < 0f) liquidOutBudget = 0f;
+            if(liquidOutputRate > 0f && liquidOutBudget < 0f) liquidOutBudget = 0f;
+        }
+
+        /** 主动输出液体: 只遍历有库存的液种, 复用原版式比例/压差分流, 并按本 tick 预算平滑限速. */
+        protected void dumpLiquids(){
+            if(liquids == null || liquidOutBudget <= 0f || network == null) return;
+
+            Seq<Liquid> active = network.activeLiquids;
+            // 清掉已排空但还留在跟踪表里的液种; 空池时这里直接结束, 不扫描全部液种.
+            for(int i = active.size - 1; i >= 0; i--){
+                if(liquids.get(active.get(i)) <= 0.0001f) active.remove(i);
+            }
+
+            int count = active.size;
+            if(count == 0) return;
+            int start = Math.floorMod(liquidDumpCursor, count);
+            for(int i = 0; i < count && liquidOutBudget > 0f; i++){
+                Liquid liquid = active.get((start + i) % count);
+                if(liquids.get(liquid) > 0.0001f) dumpLiquid(liquid, 2f, -1);
+            }
+            liquidDumpCursor = (start + 1) % count;
+
+            if(liquidOutputRate > 0f && liquidOutBudget < 0f) liquidOutBudget = 0f;
         }
 
         /**
@@ -455,7 +549,10 @@ public class SharedStorage extends StorageBlock{
                         float amount = other.liquids.get(liquid);
                         if(amount > 0f){
                             float room = block.liquidCapacity - liquids.get(liquid);
-                            if(room > 0f) liquids.add(liquid, Math.min(amount, room));
+                            if(room > 0f){
+                                liquids.add(liquid, Math.min(amount, room));
+                                if(network != null) network.trackLiquid(liquid);
+                            }
                         }
                     }
                 }
@@ -484,7 +581,7 @@ public class SharedStorage extends StorageBlock{
             for(var entry : networks){
                 Network net = entry.value;
                 stream.writeInt(net.teamId);
-                stream.writeUTF(net.blockName);
+                stream.writeUTF(net.pool);
 
                 if(net.items != null){
                     net.items.write(new Writes(stream));
@@ -505,12 +602,12 @@ public class SharedStorage extends StorageBlock{
             int count = stream.readInt();
             for(int i = 0; i < count; i++){
                 int teamId = stream.readInt();
-                String blockName = stream.readUTF();
-                String key = Network.makeKey(teamId, blockName);
+                String pool = stream.readUTF();
+                String key = Network.makeKey(teamId, pool);
 
                 Network net = networks.get(key);
                 if(net == null){
-                    net = new Network(teamId, blockName, new ItemModule(), new LiquidModule());
+                    net = new Network(teamId, pool, new ItemModule(), new LiquidModule());
                     networks.put(key, net);
                 }
 
@@ -520,17 +617,8 @@ public class SharedStorage extends StorageBlock{
 
                 net.items.read(new Reads(stream), false);
                 net.liquids.read(new Reads(stream), false);
+                net.rebuildActiveLiquids();
             }
-        }
-
-        @Override
-        public boolean shouldWrite(){
-            return true;
-        }
-
-        @Override
-        public boolean writeNet(){
-            return true;
         }
     }
 }

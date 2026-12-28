@@ -12,6 +12,7 @@ import mindustry.type.Liquid;
 import mindustry.world.Block;
 import mindustry.world.blocks.liquid.LiquidRouter;
 import mindustry.world.blocks.storage.StorageBlock;
+import mindustry.world.consumers.ConsumeLiquidBase;
 import mindustry.world.meta.BlockFlag;
 import mindustry.world.meta.BlockGroup;
 import mindustry.world.meta.Env;
@@ -33,17 +34,16 @@ import static mindustry.Vars.world;
  * @since 2026-07-14
  */
 public class LinkedBlock extends Block{
-    /** 启用液体输出, 需同时设置 {@link #outputsLiquid} 为 true */
-    public boolean outputLiquids = true;
-    /** 仅向同类建筑输出液体 (outputLiquids 为 true 时生效) */
-    public boolean linkLiquids = true;
+    /** 启用液体输入/自动输出; 默认关闭, 由液体消费者或 JSON 显式设置开启 */
+    public boolean outputLiquids = false;
+    /** 仅向同类建筑输出液体 (outputLiquids 为 true 时生效); 有液体消耗时会在 init() 中联动开启 */
+    public boolean linkLiquids = false;
     /** 单个共享组的最大成员数, 按建筑个数计 (多格建筑算 1 个); 达到上限后其他建筑另起新组 */
     public int maxGroupSize = 64;
 
     public LinkedBlock(String name){
         super(name);
         hasItems = true;
-        hasLiquids = true;
         solid = true;
         update = true;
         sync = true;
@@ -53,6 +53,21 @@ public class LinkedBlock extends Block{
         flags = EnumSet.of(BlockFlag.storage);
         allowResupply = true;
         envEnabled = Env.any;
+    }
+
+    @Override
+    public void init(){
+        // 液体能力默认关闭. 钻头等方块只有在配置了液体消费者(如增幅液)时才需要液体模块;
+        // JSON/Java 显式打开液体输出字段时, 同时打开模块并让导管知道本方块会输出液体.
+        boolean consumesLiquid = findConsumer(c -> c instanceof ConsumeLiquidBase) != null;
+        if(outputLiquids || linkLiquids || outputsLiquid || consumesLiquid){
+            outputLiquids = true;
+            outputsLiquid = true;
+            hasLiquids = true;
+            if(consumesLiquid) linkLiquids = true;
+        } // JSON 显式写了 hasLiquids 但未开启输出: 只存液体, 不自动向外倒.
+
+        super.init();
     }
 
     @Override

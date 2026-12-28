@@ -22,6 +22,9 @@ import static mindustry.Vars.*;
  * 与官方 OverdriveProjector 相同，仅把圆形范围改成 RegenProjector 那样的方形范围。
  * 范围判定、绘制与统计口径均与 RegenProjector 一致：range 为方形边长（格），使用 Rect 判定与 Drawf.dashSquare 绘制。
  * 其余行为（超频增益、消耗、光照、音效、动画、存档读写）与官方一致。
+ * <p>
+ * 说明: 方块主体与内部建筑实现复制自官方 v160 的 {@code OverdriveProjector}, 仅把圆形范围改为方形;
+ * 官方对应类以后若调整字段或更新逻辑, 需要手动把改动同步到本类.
  */
 public class SquareOverdriveProjector extends Block{
     public TextureRegion topRegion;

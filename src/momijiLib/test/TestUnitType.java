@@ -1,7 +1,5 @@
-package test;
+package momijiLib.test;
 
-import momijiLib.entities.part.TubePart;
-import momijiLib.type.weapons.StatefulWeapon;
 import arc.graphics.Blending;
 import arc.graphics.Color;
 import mindustry.content.Fx;
@@ -23,8 +21,9 @@ import mindustry.type.UnitType;
 import mindustry.type.Weapon;
 import mindustry.type.unit.MissileUnitType;
 import mindustry.world.meta.BlockFlag;
-
-import static momijiLib.LibLoad.addModName;
+import momijiLib.LibLoad;
+import momijiLib.entities.part.TubePart;
+import momijiLib.type.weapons.StatefulWeapon;
 
 /**
  * 掌管测试用单位.
@@ -535,7 +534,7 @@ public class TestUnitType{
                         y = 0f; // -
                         minWarmup = 2f;
                     }},
-                    new StatefulWeapon(addModName("hurricane-gatling")){{
+                    new StatefulWeapon(LibLoad.addModName("hurricane-gatling")){{
                         mirror = true; // -
                         alternate = false;
                         rotate = true;
@@ -659,7 +658,7 @@ public class TestUnitType{
                             smokeEffect = Fx.smokeCloud;
                         }};
                     }},
-                    new Weapon(addModName("hurricane-missile-weapon")){{
+                    new Weapon(LibLoad.addModName("hurricane-missile-weapon")){{
                         mirror = true; // -
                         useAttackRange = false;
                         rotate = true;

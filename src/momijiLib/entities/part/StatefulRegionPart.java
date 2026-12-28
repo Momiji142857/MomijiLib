@@ -68,24 +68,26 @@ public class StatefulRegionPart extends RegionPart{
         Color originalColor = color, originalColorTo = colorTo;
         float originalLayer = layerOffset;
 
-        //动态颜色: 在 color 与 colorTo 之间插值, 插值结果写入自有临时色后只以单色绘制
-        if(colorProgress != null){
-            float p = Mathf.clamp(colorProgress.get(params));
-            color = originalColor != null && originalColorTo != null ? dynamicColor.set(originalColor).lerp(originalColorTo, p) : originalColor;
-            colorTo = null;
+        try{
+            //动态颜色: 在 color 与 colorTo 之间插值, 插值结果写入自有临时色后只以单色绘制
+            if(colorProgress != null){
+                float p = Mathf.clamp(colorProgress.get(params));
+                color = originalColor != null && originalColorTo != null ? dynamicColor.set(originalColor).lerp(originalColorTo, p) : originalColor;
+                colorTo = null;
+            }
+
+            //动态层级
+            if(layerProgress != null){
+                layerOffset += layerProgress.get(params);
+            }
+
+            super.draw(params);
+        }finally{
+            // 即使绘制抛异常也恢复共享字段, 避免污染该部件后续的绘制.
+            color = originalColor;
+            colorTo = originalColorTo;
+            layerOffset = originalLayer;
         }
-
-        //动态层级
-        if(layerProgress != null){
-            layerOffset += layerProgress.get(params);
-        }
-
-        super.draw(params);
-
-        //恢复原始值
-        color = originalColor;
-        colorTo = originalColorTo;
-        layerOffset = originalLayer;
     }
 
     /** 浅拷贝外观属性, 不包含相位源等运行时字段 */

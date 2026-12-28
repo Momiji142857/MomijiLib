@@ -1,70 +1,131 @@
 package momijiLib;
 
-import arc.Events;
 import arc.util.Log;
 import mindustry.Vars;
-import mindustry.game.EventType;
-import mindustry.mod.ClassMap;
 import mindustry.mod.Mod;
-import momijiLib.entities.part.StatefulRegionPart;
-import momijiLib.entities.part.TubePart;
-import momijiLib.type.weapons.StatefulWeapon;
-import momijiLib.type.world.blocks.defense.SquareOverdriveProjector;
-import momijiLib.type.world.blocks.distribution.BatchDumpBridge;
-import momijiLib.type.world.blocks.distribution.ItemLiquidJunction;
-import momijiLib.type.world.blocks.distribution.TransformItemBridge;
-import momijiLib.type.world.blocks.production.LinkedDrill;
-import momijiLib.type.world.blocks.production.MultiCrafter;
-import momijiLib.type.world.blocks.production.OmniCrafter;
-import momijiLib.type.world.blocks.storage.LinkedBlock;
-import momijiLib.type.world.blocks.storage.SharedStorage;
+import mindustry.mod.Mods;
+import momijiLib.test.TestBlocks;
+import momijiLib.test.TestUnitType;
+import momijiLib.util.LocalizedLog;
 
+/**
+ * MomijiLib 加载.
+ * <p>
+ *
+ * @author Momiji142857 (with DeepSeek)
+ * @since 2026-12-17
+ */
 public class LibLoad extends Mod{
+    /** MomijiLib 自身版本, 不读取模组的 mod.json 版本. */
+    public static final int versionMajor = 2,
+            versionMinor = 0,
+            versionPatch = 0;
 
-    /** 是否启用测试内容. */
-    public boolean test = false;
+    /** 使用库的模组的登记信息. */
+    private static Mods.LoadedMod mod;
+    /** 当前副本所属模组的内部名. */
+    private static String modName;
+    /** 是否启用测试内容和测试日志. */
+    private static boolean test = false;
+    /** 当前副本请求启用的设置项位掩码, 默认全部关闭. */
+    private static int settingsOptions = LibSettings.OPTION_NONE;
 
-    /** 模组内部名, 用于内容名前缀与日志标签 */
-    public static String modName(){
-        return Vars.mods.getMod(LibLoad.class).name;
+    @Override
+    public void loadContent(){
+        loadContent(this);
     }
 
-    public static String addModName(String add){
-        return modName() + "-" + add;
+    public static void loadContent(Mod owner){
+        mod = getMod(owner);
+        if(mod == null) return;
+        modName = mod.name;
+        testLog(LibLoad.class, "模组获取成功");
+
+        LibSharedRegistry.record(modName, versionMajor, versionMinor, versionPatch);
+        LibSharedRegistry.enableSettings(settingsOptions, modName);
+
+        if(test){
+            TestBlocks.load();
+            TestUnitType.load();
+        }
     }
 
     @Override
     public void init(){
-        var mod = Vars.mods.getMod(LibLoad.class);
-        Log.info("[@, v@] Initialized.", mod.name, mod.meta.version);
-
-        LibSettings.load();
-
-        //切换地图/返回菜单时清空旋转炮管的残留状态
-        Events.on(EventType.WorldLoadEvent.class, e -> TubePart.clearAll());
-        Events.on(EventType.ResetEvent.class, e -> TubePart.clearAll());
+        init(this);
     }
 
-    @Override
-    public void loadContent(){
-        //使用时把下面这几行加到自己模组的 loadContent() 函数里就好.
-        ClassMap.classes.put("Momiji-StatefulRegionPart", StatefulRegionPart.class);
-        ClassMap.classes.put("Momiji-TubePart", TubePart.class);
-        ClassMap.classes.put("Momiji-StatefulWeapon", StatefulWeapon.class);
-        ClassMap.classes.put("Momiji-SquareOverdriveProjector", SquareOverdriveProjector.class);
-        ClassMap.classes.put("Momiji-BatchDumpBridge", BatchDumpBridge.class);
-        ClassMap.classes.put("Momiji-ItemLiquidJunction", ItemLiquidJunction.class);
-        ClassMap.classes.put("Momiji-TransformItemBridge", TransformItemBridge.class);
-        ClassMap.classes.put("Momiji-LinkedDrill", LinkedDrill.class);
-        ClassMap.classes.put("Momiji-MultiCrafter", MultiCrafter.class);
-        ClassMap.classes.put("Momiji-OmniCrafter", OmniCrafter.class);
-        ClassMap.classes.put("Momiji-LinkedBlock", LinkedBlock.class);
-        ClassMap.classes.put("Momiji-SharedStorage", SharedStorage.class);
-
-        //启用测试内容.
-        if(test){
-            // TestBlocks.load();
-            // TestUnitType.load();
+    public static void init(Mod owner){
+        // 仅在客户端内运行
+        if(!Vars.headless && Vars.ui != null){
+            LibSharedRegistry.syncSettings();
         }
+
+        LocalizedLog.info("log.momiji-lib.initialized", "[@, MomijiLib v@] Initialized.", modName, version());
+    }
+
+    /** 根据 owner 反查出模组登记信息. */
+    public static Mods.LoadedMod getMod(Mod owner){
+        if(owner == null){
+            LocalizedLog.err("log.momiji-lib.mod-owner-null",
+                "[MomijiLib] Failed to get the mod: owner is null. stopping loading.");
+            return null;
+        }
+
+        Mods.LoadedMod mod = Vars.mods.getMod(owner.getClass());
+        if(mod == null){
+            LocalizedLog.err("log.momiji-lib.mod-not-found",
+                "[MomijiLib] Failed to get the mod: no loaded mod found for @. stopping loading.",
+                owner.getClass().getName());
+            return null;
+        }
+        return mod;
+    }
+
+    /** 当前 MomijiLib 版本的可读文本. */
+    public static String version(){
+        return versionMajor + "." + versionMinor + "." + versionPatch;
+    }
+
+    public static String addModName(String name){
+        return modName + name;
+    }
+
+    /**
+     * 测试模式下输出日志, 不使用 bundle 本地化.
+     *
+     * @param source 调用类
+     * @param message 日志内容
+     * @param args 模板参数
+     */
+    public static void testLog(Class<?> source, String message, Object... args){
+        if(test){
+            Log.info("[" + modName + " MomijiLib " + source.getSimpleName() + "] " + message, args);
+        }
+    }
+
+    public static Mods.LoadedMod getMod(){
+        return mod;
+    }
+
+    public static String getModName(){
+        return modName;
+    }
+
+    public static boolean isTest(){
+        return test;
+    }
+
+    public static void setTest(boolean enabled){
+        test = enabled;
+    }
+
+    public static int getSettingsOptions(){
+        return settingsOptions;
+    }
+
+    /** 设置当前副本要启用的设置项; 无效位会被忽略, 设置需在调用 loadContent 前完成. */
+    public static void setSettingsOptions(int options){
+        settingsOptions = options & LibSettings.OPTION_ALL;
     }
 }

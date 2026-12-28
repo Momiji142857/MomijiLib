@@ -138,8 +138,8 @@
   基于原版 Block, 原理类似仓库扩容核心
 
   新增字段
-    - outputLiquids (布尔, true)   是否把自身的液体向外排
-    - linkLiquids (布尔, true)     只向同类建筑排液; false = 谁都给
+    - outputLiquids (布尔, false)  是否把自身的液体向外排; 默认关闭, 有液体消耗或 JSON 显式开启时启用
+    - linkLiquids (布尔, false)    只向同类建筑排液; false = 谁都给; 默认关闭, 有液体消耗时联动开启
     - maxGroupSize (整型, 64)      1 组最多几个建筑; 满了之后新建筑另起 1 组
 
   需要注意的继承字段
@@ -199,7 +199,7 @@
   新增字段 (含义与原版物品交叉器 Junction 完全一致)
     - speed (float, 26)           物品从一侧进、对侧出要等的 tick 数; 60 = 1 秒
     - capacity (整型, 6)          每一侧最多排队的物品数
-    - displayedSpeed (float, 13)  只影响统计面板显示的物品/秒
+    - displayedSpeed (float, -1)  只影响统计面板显示的物品/秒; <=0 时按 speed 与 capacity 自动推导
 
   需要注意的继承字段
     - update 在构造里设为 true, 不要写 false, 否则物品不动

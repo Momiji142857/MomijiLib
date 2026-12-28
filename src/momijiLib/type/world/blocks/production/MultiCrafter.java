@@ -13,7 +13,6 @@ import arc.math.geom.Geometry;
 import arc.math.geom.Vec2;
 import arc.scene.actions.Actions;
 import arc.scene.event.Touchable;
-import arc.scene.style.TextureRegionDrawable;
 import arc.scene.ui.*;
 import arc.scene.ui.layout.Stack;
 import arc.scene.ui.layout.Table;
@@ -56,14 +55,18 @@ import mindustry.world.consumers.ConsumePower;
 import mindustry.world.draw.DrawBlock;
 import mindustry.world.draw.DrawDefault;
 import mindustry.world.meta.*;
-
-import java.util.Arrays;
+import momijiLib.util.LocalizedLog;
 
 import static mindustry.Vars.*;
+import static momijiLib.ui.NumberFormatter.fmtNum;
+import static momijiLib.ui.NumberFormatter.powerFmtNum;
 
 /**
  * 多配方工厂方块, 每个配方可独立配置输入/输出/热量/载荷等,
  * 并与原版 {@code GenericCrafter}、{@code HeatProducer}、{@code HeatCrafter}、{@code UnitFactory} 行为对齐.
+ * <p>
+ * 说明: 制作推进、产物发放、液体连续输出、热量与单位出厂等代码均从官方 v160 对应类复制并按多配方需要改写;
+ * 官方对应类以后若调整字段或更新逻辑, 需要手动把改动同步到本类.
  *
  * @since 2026-05-27
  * @see Block
@@ -109,6 +112,11 @@ public class MultiCrafter extends Block{
     /** 所有配方中涉及的载荷类型（在 init 中初始化，供面板遍历用） */
     public Seq<UnlockableContent> allPayloadTypes = new Seq<>();
 
+    /** itemCapacity 是否为自动推导; 自动推导时 afterPatch() 会随新配方重算, 不覆盖显式配置. */
+    protected boolean autoItemCapacity;
+    /** liquidCapacity 是否为自动推导; 规则同 autoItemCapacity. */
+    protected boolean autoLiquidCapacity;
+
     //endregion
 
     public MultiCrafter(String name){
@@ -141,6 +149,7 @@ public class MultiCrafter extends Block{
     @Override
     public void init() {
         Recipe.setRecipe(recipes);
+        validateRecipes();
 
         // 动态物品消费者：单位配方时按 unitCost 规则缩放物品需求
         consume(new ConsumeItemDynamic((MultiCrafterBuild b) -> {
@@ -211,24 +220,12 @@ public class MultiCrafter extends Block{
 
         // 自动计算物品/液体容量
         if (itemCapacity < 0) {
-            int maxItemCap = 10;
-            for (Recipe r : recipes) {
-                if (r.inputItems != null) for (ItemStack s : r.inputItems)
-                    maxItemCap = Math.max(maxItemCap, s.amount * 2);
-                if (r.outputItems != null) for (ItemStack s : r.outputItems)
-                    maxItemCap = Math.max(maxItemCap, s.amount * 2);
-            }
-            itemCapacity = maxItemCap;
+            autoItemCapacity = true;
+            itemCapacity = deriveItemCapacity();
         }
         if (liquidCapacity < 0) {
-            float maxLiquidCap = 1f;
-            for (Recipe r : recipes) {
-                if (r.inputLiquids != null) for (LiquidStack stack : r.inputLiquids)
-                    maxLiquidCap = Math.max(maxLiquidCap, stack.amount * 60f);
-                if (r.outputLiquids != null) for (LiquidStack stack : r.outputLiquids)
-                    maxLiquidCap = Math.max(maxLiquidCap, stack.amount * 60f);
-            }
-            liquidCapacity = Mathf.round(10f * maxLiquidCap);
+            autoLiquidCapacity = true;
+            liquidCapacity = deriveLiquidCapacity();
         }
 
         if (rotate) drawArrow = true;
@@ -242,7 +239,8 @@ public class MultiCrafter extends Block{
         }
 
         if (!rotate && hasOutputPayload) {
-            Log.warn("MultiCrafter '@' has payload output recipes, but rotation is disabled. Forcing rotate=true.", name);
+            LocalizedLog.warn("log.momiji-lib.multi-crafter-force-rotate",
+                              "MultiCrafter '{0}' has payload output recipes, but rotation is disabled. Forcing rotate=true.", name);
             rotate = true;
             drawArrow = true;
         }
@@ -260,26 +258,174 @@ public class MultiCrafter extends Block{
         config(UnitCommand.class, (MultiCrafterBuild build, UnitCommand cmd) -> build.command = cmd);
         configClear((MultiCrafterBuild build) -> build.command = null);
 
-        // 收集所有配方中可能出现的载荷类型
-        allPayloadTypes = new Seq<>();
+        // 按配方统一推导方块级标志、自动容量与载荷类型; afterPatch() 也复用同一入口.
+        updateBlockFlagsFromRecipes();
+
+        super.init();
+    }
+
+    /** 按当前 recipes 统一推导方块级标志与自动容量; init() 与 afterPatch() 共用. */
+    protected void updateBlockFlagsFromRecipes(){
+        boolean anyItem = false, anyLiquid = false, anyPower = false;
+        boolean anyConsumePower = false, anyOutputPower = false;
+        boolean anyOutputPayload = false, anyInputPayload = false;
+        boolean anyOutputLiquid = false;
+        boolean anyOverdrive = false;
+
+        for(Recipe r : recipes){
+            if(r.inputItems != null && r.inputItems.length > 0) anyItem = true;
+            if(r.outputItems != null && r.outputItems.length > 0) anyItem = true;
+            if(r.inputLiquids != null && r.inputLiquids.length > 0) anyLiquid = true;
+            if(r.outputLiquids != null && r.outputLiquids.length > 0){
+                anyLiquid = true;
+                anyOutputLiquid = true;
+            }
+            if(r.inputPower > 0){ anyPower = true; anyConsumePower = true; }
+            if(r.outputPower > 0){ anyPower = true; anyOutputPower = true; }
+            if(r.outputPayloads != null && r.outputPayloads.length > 0) anyOutputPayload = true;
+            if(r.inputPayloads != null && r.inputPayloads.length > 0) anyInputPayload = true;
+            if(!(r.outputHeat > 0) && r.allowOverdrive) anyOverdrive = true;
+        }
+
+        hasItems = anyItem;
+        hasLiquids = anyLiquid;
+        hasPower = anyPower;
+        // 电力标记同样要跟着配方重算: patch 可能把发电/耗电配方整段换掉,
+        // 只按 init() 的结论走会让 PowerGraph 把方块分错类.
+        consumesPower = anyConsumePower;
+        outputsPower = anyOutputPower;
+        outputsLiquid = anyOutputLiquid;
+        outputsPayload = anyOutputPayload;
+        canOverdrive = anyOverdrive;
+        acceptsPayload = anyInputPayload;
+        acceptsUnitPayloads = anyInputPayload;
+
+        // 自动推导的容量需要跟着配方重算; JSON 显式配置的容量保持不动.
+        if(autoItemCapacity) itemCapacity = hasItems ? deriveItemCapacity() : 0;
+        if(autoLiquidCapacity) liquidCapacity = hasLiquids ? deriveLiquidCapacity() : 0f;
+        rebuildPayloadTypes();
+    }
+
+    /** 按当前配方自动推导物品总容量, 与 init() 的旧逻辑保持一致. */
+    protected int deriveItemCapacity(){
+        int maxItemCap = 10;
+        for (Recipe r : recipes) {
+            if (r.inputItems != null) for (ItemStack s : r.inputItems)
+                maxItemCap = Math.max(maxItemCap, s.amount * 2);
+            if (r.outputItems != null) for (ItemStack s : r.outputItems)
+                maxItemCap = Math.max(maxItemCap, s.amount * 2);
+        }
+        return maxItemCap;
+    }
+
+    /** 按当前配方自动推导液体容量, 与 init() 的旧逻辑保持一致. */
+    protected float deriveLiquidCapacity(){
+        float maxLiquidCap = 1f;
+        for (Recipe r : recipes) {
+            if (r.inputLiquids != null) for (LiquidStack stack : r.inputLiquids)
+                maxLiquidCap = Math.max(maxLiquidCap, stack.amount * 60f);
+            if (r.outputLiquids != null) for (LiquidStack stack : r.outputLiquids)
+                maxLiquidCap = Math.max(maxLiquidCap, stack.amount * 60f);
+        }
+        return Mathf.round(10f * maxLiquidCap);
+    }
+
+    /** 重新收集所有配方中出现过的载荷类型, init()/afterPatch() 共用. */
+    protected void rebuildPayloadTypes(){
+        Seq<UnlockableContent> types = new Seq<>();
         for (Recipe r : recipes) {
             if (r.inputPayloads != null) {
                 for (PayloadStack stack : r.inputPayloads) {
-                    if (!allPayloadTypes.contains(stack.item)) {
-                        allPayloadTypes.add(stack.item);
-                    }
+                    if (!types.contains(stack.item)) types.add(stack.item);
                 }
             }
             if (r.outputPayloads != null) {
                 for (PayloadStack stack : r.outputPayloads) {
-                    if (!allPayloadTypes.contains(stack.item)) {
-                        allPayloadTypes.add(stack.item);
-                    }
+                    if (!types.contains(stack.item)) types.add(stack.item);
                 }
             }
         }
+        allPayloadTypes = types;
+    }
 
-        super.init();
+    /**
+     * 启动期整理配方: 过滤掉 null 配方、非法时长以及 null/物品为空的栈,
+     * 保证后续 setStats()/craft()/shouldConsume() 不会在运行时 NPE 或除零.
+     */
+    protected void validateRecipes(){
+        if (recipes == null) {
+            LocalizedLog.warn("log.momiji-lib.multi-crafter-recipes-null",
+                              "MultiCrafter '{0}': recipes is null, using an empty recipe list.", name);
+            recipes = new Recipe[0];
+            return;
+        }
+        for (int i = 0; i < recipes.length; i++) {
+            Recipe r = recipes[i];
+            if (r == null) {
+                LocalizedLog.warn("log.momiji-lib.multi-crafter-recipe-null",
+                                  "MultiCrafter '{0}': recipe #{1} is null, replaced with a blank recipe.", name, i);
+                recipes[i] = new Recipe();
+                continue;
+            }
+            if (!(r.craftTime > 0f) || Float.isInfinite(r.craftTime)) {
+                LocalizedLog.warn("log.momiji-lib.multi-crafter-invalid-craft-time",
+                                  "MultiCrafter '{0}': recipe #{1} has invalid craftTime {2}, replaced with a blank recipe.",
+                                  name, i, r.craftTime);
+                recipes[i] = new Recipe();
+                continue;
+            }
+            r.inputItems = validateItemStacks(r.inputItems, i, "inputItems");
+            r.outputItems = validateItemStacks(r.outputItems, i, "outputItems");
+            r.inputLiquids = validateLiquidStacks(r.inputLiquids, i, "inputLiquids");
+            r.outputLiquids = validateLiquidStacks(r.outputLiquids, i, "outputLiquids");
+            r.inputPayloads = validatePayloadStacks(r.inputPayloads, i, "inputPayloads");
+            r.outputPayloads = validatePayloadStacks(r.outputPayloads, i, "outputPayloads");
+            if (r.liquidOutputDirections == null || r.liquidOutputDirections.length == 0) {
+                r.liquidOutputDirections = new int[]{-1};
+            }
+        }
+    }
+
+    private @Nullable ItemStack[] validateItemStacks(ItemStack[] stacks, int recipeIndex, String field){
+        if (stacks == null) return null;
+        Seq<ItemStack> result = new Seq<>();
+        for (ItemStack stack : stacks) {
+            if (stack == null || stack.item == null || stack.amount <= 0) {
+                LocalizedLog.warn("log.momiji-lib.multi-crafter-invalid-item-stack",
+                                  "MultiCrafter '{0}': recipe #{1} field {2} has an invalid ItemStack, skipped.", name, recipeIndex, field);
+                continue;
+            }
+            result.add(stack);
+        }
+        return result.isEmpty() ? null : result.toArray(ItemStack.class);
+    }
+
+    private @Nullable LiquidStack[] validateLiquidStacks(LiquidStack[] stacks, int recipeIndex, String field){
+        if (stacks == null) return null;
+        Seq<LiquidStack> result = new Seq<>();
+        for (LiquidStack stack : stacks) {
+            if (stack == null || stack.liquid == null || stack.amount <= 0f) {
+                LocalizedLog.warn("log.momiji-lib.multi-crafter-invalid-liquid-stack",
+                                  "MultiCrafter '{0}': recipe #{1} field {2} has an invalid LiquidStack, skipped.", name, recipeIndex, field);
+                continue;
+            }
+            result.add(stack);
+        }
+        return result.isEmpty() ? null : result.toArray(LiquidStack.class);
+    }
+
+    private @Nullable PayloadStack[] validatePayloadStacks(PayloadStack[] stacks, int recipeIndex, String field){
+        if (stacks == null) return null;
+        Seq<PayloadStack> result = new Seq<>();
+        for (PayloadStack stack : stacks) {
+            if (stack == null || stack.item == null || stack.amount <= 0) {
+                LocalizedLog.warn("log.momiji-lib.multi-crafter-invalid-payload-stack",
+                                  "MultiCrafter '{0}': recipe #{1} field {2} has an invalid PayloadStack, skipped.", name, recipeIndex, field);
+                continue;
+            }
+            result.add(stack);
+        }
+        return result.isEmpty() ? null : result.toArray(PayloadStack.class);
     }
 
     //endregion
@@ -334,7 +480,7 @@ public class MultiCrafter extends Block{
                         }
                     }
 
-                    t.add("[accent]Recipe " + (finalI + 1) + "[]").colspan(colspan).padTop(4).padBottom(4).left();
+                    t.add("[accent]" + Core.bundle.get("momiji-lib-multicrafter.recipe-title", "Recipe") + " " + (finalI + 1) + "[]").colspan(colspan).padTop(4).padBottom(4).left();
                     t.row();
 
                     if (hasBanned) {
@@ -342,13 +488,13 @@ public class MultiCrafter extends Block{
                     } else if (hasLocked) {
                         t.image(Icon.lock).color(Pal.darkerGray).size(40f).growX().center();
                     } else {
-                        boolean hasInput = (rec.inputItems != null && !Arrays.equals(rec.inputItems, ItemStack.with())) || (rec.inputLiquids != null && !Arrays.equals(rec.inputLiquids, LiquidStack.with()))
-                                || rec.inputPower > 0 || rec.inputHeat > 0 || rec.inputPayloads != null;
+                        boolean hasInput = (rec.inputItems != null && rec.inputItems.length > 0) || (rec.inputLiquids != null && rec.inputLiquids.length > 0)
+                                || rec.inputPower > 0 || rec.inputHeat > 0 || (rec.inputPayloads != null && rec.inputPayloads.length > 0);
                         if (hasInput) {
                             t.add("[lightgray]" + Core.bundle.get("stat.input") + ":[]");
-                            if (rec.inputItems != null && !Arrays.equals(rec.inputItems, ItemStack.with())) for (ItemStack s : rec.inputItems)
+                            if (rec.inputItems != null) for (ItemStack s : rec.inputItems)
                                 t.add(StatValues.displayItem(s.item, s.amount, rec.craftTime, true)).pad(5);
-                            if (rec.inputLiquids != null && !Arrays.equals(rec.inputLiquids, LiquidStack.with())) for (LiquidStack s : rec.inputLiquids)
+                            if (rec.inputLiquids != null) for (LiquidStack s : rec.inputLiquids)
                                 t.add(StatValues.displayLiquid(s.liquid, s.amount * 60f, true)).pad(5);
                             if (rec.inputPayloads != null) for (PayloadStack s : rec.inputPayloads)
                                 t.add(displayPayload(s.item, s.amount, rec.craftTime, true)).pad(5);
@@ -359,8 +505,10 @@ public class MultiCrafter extends Block{
                             t.row();
                         }
 
-                        boolean hasOutput = rec.outputItems != null || rec.outputLiquids != null
-                                || rec.outputHeat > 0 || rec.outputPower > 0 || rec.outputPayloads != null;
+                        boolean hasOutput = (rec.outputItems != null && rec.outputItems.length > 0)
+                                || (rec.outputLiquids != null && rec.outputLiquids.length > 0)
+                                || rec.outputHeat > 0 || rec.outputPower > 0
+                                || (rec.outputPayloads != null && rec.outputPayloads.length > 0);
                         if (hasOutput) {
                             t.add("[lightgray]" + Core.bundle.get("stat.output") + ":[]");
                             if (rec.outputItems != null) for (ItemStack s : rec.outputItems)
@@ -380,7 +528,8 @@ public class MultiCrafter extends Block{
                         t.table(info -> {
                             info.left();
                             info.add("[lightgray]" + Core.bundle.get("stat.productiontime") + ":[] " + Strings.autoFixed(rec.craftTime / 60f, 3) + " " + Core.bundle.get("unit.seconds"));
-                            info.add("  [lightgray]能否超速:[] " + (overdriveAllowed ? Core.bundle.get("yes") : Core.bundle.get("no")));
+                            info.add("  [lightgray]" + Core.bundle.get("momiji-lib-multicrafter.can-overdrive", "Can overdrive")
+                                             + ":[] " + (overdriveAllowed ? Core.bundle.get("yes") : Core.bundle.get("no")));
                         }).colspan(colspan).padTop(4).left();
                     }
                 }).growX().pad(5).row();
@@ -539,9 +688,9 @@ public class MultiCrafter extends Block{
                 if (!found) return null;
                 return new Bar(
                         () -> Core.bundle.format("bar.unitcap",
-                                Fonts.getUnicodeStr(type.name),
-                                e.team.data().countType(type),
-                                type.useUnitCap ? Units.getStringCap(e.team) : "∞"
+                                                 Fonts.getUnicodeStr(type.name),
+                                                 e.team.data().countType(type),
+                                                 type.useUnitCap ? Units.getStringCap(e.team) : "∞"
                         ),
                         () -> Pal.power,
                         () -> type.useUnitCap ? (float) e.team.data().countType(type) / Units.getCap(e.team) : 1f
@@ -599,37 +748,12 @@ public class MultiCrafter extends Block{
 
     //region 工具方法
 
-    private static String fmtNum(float value) {
-        float abs = Math.abs(value);
-        if (abs >= 1000f) return UI.formatAmount((long) value);
-        if (abs >= 10f) return Strings.fixed(value, 1);
-        if (abs >= 0.01f) return Strings.fixed(value, 2);
-        if (abs == 0f) return "0";
-        if (abs < 0.000_001f) return "0.00";
-        int exponent = (int) Math.floor(Math.log10(abs));
-        float mantissa = (float) (value / Math.pow(10, exponent));
-        mantissa = Mathf.round(mantissa, 2);
-        return mantissa + "[lightgray]E" + exponent + "[]";
-    }
-
-    private static String powerFmtNum(float value) {
-        float abs = Math.abs(value);
-        if (abs >= 1_000_000f) return UI.formatAmount((long) value);
-        if (abs >= 0.01f) return Strings.autoFixed(value, 2);
-        if (abs == 0f) return "0";
-        if (abs < 0.000_001f) return "0";
-        int exponent = (int) Math.floor(Math.log10(abs));
-        float mantissa = (float) (value / Math.pow(10, exponent));
-        mantissa = Mathf.round(mantissa, 2);
-        return mantissa + "[lightgray]E" + exponent + "[]";
-    }
-
     public static Table displayPayload(UnlockableContent content, int amount, float craftTime, boolean showName) {
         Table t = new Table();
         t.add(StatValues.stack(content, amount, !showName));
         t.add((showName ? content.localizedName + "\n" : "") +
-                "[lightgray]" + Strings.autoFixed(amount / (craftTime / 60f), 3) +
-                StatUnit.perSecond.localized()).padLeft(2).padRight(5).style(Styles.outlineLabel);
+                      "[lightgray]" + Strings.autoFixed(amount / (craftTime / 60f), 3) +
+                      StatUnit.perSecond.localized()).padLeft(2).padRight(5).style(Styles.outlineLabel);
         return t;
     }
 
@@ -695,48 +819,10 @@ public class MultiCrafter extends Block{
     @Override
     public void afterPatch(){
         super.afterPatch();
-
-        // 配方可能被 patch 替换过, 先展开 inputItem/outputItem 这类简写, 再重新推导下面的方块级标志
+        // 配方可能被 patch 替换过: 先展开简写, 再校验并重算方块级状态.
         Recipe.setRecipe(recipes);
-
-        boolean anyItem = false, anyLiquid = false, anyPower = false;
-        boolean anyConsumePower = false, anyOutputPower = false;
-        boolean anyOutputPayload = false, anyInputPayload = false;
-
-        for(Recipe r : recipes){
-            if(r.inputItems != null && r.inputItems.length > 0) anyItem = true;
-            if(r.outputItems != null && r.outputItems.length > 0) anyItem = true;
-            if(r.inputLiquids != null && r.inputLiquids.length > 0) anyLiquid = true;
-            if(r.outputLiquids != null && r.outputLiquids.length > 0) anyLiquid = true;
-            if(r.inputPower > 0){ anyPower = true; anyConsumePower = true; }
-            if(r.outputPower > 0){ anyPower = true; anyOutputPower = true; }
-            if(r.outputPayloads != null && r.outputPayloads.length > 0) anyOutputPayload = true;
-            if(r.inputPayloads != null && r.inputPayloads.length > 0) anyInputPayload = true;
-        }
-
-        hasItems = anyItem;
-        hasLiquids = anyLiquid;
-        hasPower = anyPower;
-        // 电力标记同样要跟着配方重算: patch 可能把发电/耗电配方整段换掉,
-        // 只按 init() 的结论走会让 PowerGraph 把方块分错类 (见 init() 里 consumesPower 的说明)
-        consumesPower = anyConsumePower;
-        outputsPower = anyOutputPower;
-        outputsLiquid = anyLiquid;
-        outputsPayload = anyOutputPayload;
-
-        // 配方可能被 patch 改过, 重新推导方块级"能否超速"
-        boolean anyOverdrive = false;
-        for (Recipe r : recipes) {
-            if (!(r.outputHeat > 0) && r.allowOverdrive) {
-                anyOverdrive = true;
-                break;
-            }
-        }
-        canOverdrive = anyOverdrive;
-        acceptsPayload = anyInputPayload;
-        acceptsUnitPayloads = anyInputPayload;
-
-        if(!hasItems) itemCapacity = 0;
+        validateRecipes();
+        updateBlockFlagsFromRecipes();
     }
 
     //endregion
@@ -780,7 +866,9 @@ public class MultiCrafter extends Block{
         public @Nullable LiquidStack inputLiquid;
 
         public static void setRecipe(Recipe[] recipes) {
+            if (recipes == null) return;
             for (Recipe r : recipes) {
+                if (r == null) continue;
                 if (r.inputItems == null && r.inputItem != null)
                     r.inputItems = new ItemStack[]{r.inputItem};
                 if (r.inputLiquids == null && r.inputLiquid != null)
@@ -791,6 +879,8 @@ public class MultiCrafter extends Block{
                     r.outputLiquids = new LiquidStack[]{r.outputLiquid};
                 if (r.outputLiquid == null && r.outputLiquids != null && r.outputLiquids.length > 0)
                     r.outputLiquid = r.outputLiquids[0];
+                if (r.inputLiquid == null && r.inputLiquids != null && r.inputLiquids.length > 0)
+                    r.inputLiquid = r.inputLiquids[0];
             }
         }
 
@@ -909,6 +999,9 @@ public class MultiCrafter extends Block{
 
         @SuppressWarnings("unchecked")
         private static <T> T[] addToArray(T[] original, T element) {
+            if(element == null){
+                throw new IllegalArgumentException("Recipe 数组不允许添加 null 元素");
+            }
             if (original == null) {
                 T[] arr = (T[]) java.lang.reflect.Array.newInstance(element.getClass(), 1);
                 arr[0] = element;
@@ -960,6 +1053,10 @@ public class MultiCrafter extends Block{
         public PayloadSeq inputPayloads = new PayloadSeq();
         private final Seq<PayloadStack> cachedInputPayloadSeq = new Seq<>();
         public final Seq<Payload> outputPayloads = new Seq<>();
+        /** 切配方后从旧输入载荷转来的待回收载荷; 优先级低于当前配方输出, 不参与 outputPayloadQueueLimit 判定. */
+        private final Seq<Payload> recycledPayloads = new Seq<>();
+        /** 当前正在向外移动的载荷; null 时按 当前产物 > 回收载荷 的顺序重新选择. */
+        private @Nullable Payload activePayload;
         /** 是否正被载荷搬运 (与 PayloadBlockBuild.carried 同义), 被搬走时不应吐出内部载荷 */
         public boolean carried;
         private Recipe lastRecipe;
@@ -984,6 +1081,8 @@ public class MultiCrafter extends Block{
 
         // ---- 载荷面板变化标记 ----
         private boolean payloadsChanged = true;
+        /** 上一次 updateTile() 看到的输入载荷总数, 用于检测动态消费导致的计数变化. */
+        private int lastInputPayloadTotal = -1;
 
         // ============ 公共访问 ============
 
@@ -1019,11 +1118,23 @@ public class MultiCrafter extends Block{
                 }
             }
 
+            if (currentRecipeObj == null) {
+                // 没有配方时不参与生产; 只排空已有载荷/残留物.
+                // 不能继续累加 progress: craft() 在无配方时会提前返回, 进度永远不会被 %= 1 清零.
+                progress = 0f;
+                warmup = Mathf.approachDelta(warmup, 0f, warmupSpeed);
+                totalProgress += warmup * delta();
+                heatOutput = Mathf.approachDelta(heatOutput, 0f, warmupRate * delta());
+                moveOutPayload();
+                dumpOutputs();
+                updatePayloadChangeFlag();
+                return;
+            }
+
             if (efficiency > 0) {
                 float buildMul = isUnitRecipe ? state.rules.unitBuildSpeed(team) : 1f;
                 progress += getProgressIncrease(craftTime) * buildMul;
                 warmup = Mathf.approachDelta(warmup, warmupTarget(), warmupSpeed);
-                totalProgress += warmup * delta();
 
                 if (currentRecipeObj != null && currentRecipeObj.outputLiquids != null) {
                     float inc = getProgressIncrease(1f);
@@ -1044,6 +1155,9 @@ public class MultiCrafter extends Block{
                 warmup = Mathf.approachDelta(warmup, 0f, warmupSpeed);
             }
 
+            // 与官方 GenericCrafter 一致: 总进度在停机降温时也继续按 warmup 推进, 动画不会突然停住.
+            totalProgress += warmup * delta();
+
             if (currentRecipeObj != null && currentRecipeObj.outputHeat > 0)
                 heatOutput = Mathf.approachDelta(heatOutput, currentRecipeObj.outputHeat * efficiency, warmupRate * delta());
             else
@@ -1052,6 +1166,16 @@ public class MultiCrafter extends Block{
             moveOutPayload();
             if (progress >= 1f) craft();
             dumpOutputs();
+            updatePayloadChangeFlag();
+        }
+
+        /** 动态消费者消耗输入载荷不会经过任何现有 helper, 这里用总数变化兜底刷新载荷面板. */
+        private void updatePayloadChangeFlag(){
+            int total = inputPayloads.total();
+            if(total != lastInputPayloadTotal){
+                lastInputPayloadTotal = total;
+                payloadsChanged = true;
+            }
         }
 
         public float warmupTarget() {
@@ -1061,14 +1185,88 @@ public class MultiCrafter extends Block{
 
         // ============ 载荷输出 ============
 
-        public void moveOutPayload() {
-            if (outputPayloads.isEmpty()) return;
+        /** 当前配方是否配置了载荷输出; 有输出时完全暂停待回收载荷的送出. */
+        private boolean recipeOutputsPayload(){
+            return currentRecipeObj != null && currentRecipeObj.outputPayloads != null && currentRecipeObj.outputPayloads.length > 0;
+        }
 
-            Payload p = outputPayloads.first();
+        /** 当前配方产物优先于待回收的旧输入载荷; 当前配方有载荷输出时不再回落到回收队列. */
+        private Seq<Payload> priorityPayloadQueue(){
+            return recipeOutputsPayload() || !outputPayloads.isEmpty() ? outputPayloads : recycledPayloads;
+        }
+
+        private Payload frontPayload(){
+            Seq<Payload> queue = priorityPayloadQueue();
+            return queue.isEmpty() ? null : queue.first();
+        }
+
+        private boolean containsPayload(Seq<Payload> queue, Payload payload){
+            for(int i = 0; i < queue.size; i++){
+                if(queue.get(i) == payload) return true;
+            }
+            return false;
+        }
+
+        /**
+         * 选择当前正在移动的载荷. 当前配方有产物时会立刻抢占正在移动的回收载荷,
+         * 把回收载荷放回建筑中心, 等产物队列清空后再重新开始送出.
+         */
+        private Payload activePayload(){
+            Payload next = frontPayload();
+            if(next == null){
+                if(activePayload != null){
+                    activePayload.set(x, y, rotdeg());
+                    payVector.setZero();
+                }
+                activePayload = null;
+                return null;
+            }
+            if(next != activePayload){
+                if(activePayload != null){
+                    activePayload.set(x, y, rotdeg());
+                }
+                payVector.setZero();
+                payRotation = rotdeg();
+                activePayload = next;
+            }
+            return next;
+        }
+
+        private void removeActivePayload(){
+            Payload p = activePayload;
+            if(p == null) return;
+            if(removePayload(outputPayloads, p) || removePayload(recycledPayloads, p)){
+                activePayload = null;
+            }
+        }
+
+        /** 切到带载荷输出的配方时立刻停止回收载荷的动画/显示, 不留一帧停留在出口. */
+        private void suspendRecycledPayloadIfNeeded(){
+            if(recipeOutputsPayload() && activePayload != null && containsPayload(recycledPayloads, activePayload)){
+                activePayload.set(x, y, rotdeg());
+                payVector.setZero();
+                activePayload = null;
+            }
+        }
+
+        private boolean removePayload(Seq<Payload> queue, Payload payload){
+            for(int i = 0; i < queue.size; i++){
+                if(queue.get(i) == payload){
+                    queue.remove(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public void moveOutPayload() {
+            Payload p = activePayload();
+            if (p == null) return;
+
             //与 PayloadBlockBuild.updateTile() 一致: 死掉的载荷必须丢掉, 否则会永远堵在队首;
             //配合默认的 outputPayloadQueueLimit = -1 会让工厂永久停产
             if (p.isDead()) {
-                outputPayloads.remove(0);
+                removeActivePayload();
                 payloadsChanged = true;
                 payVector.setZero();
                 return;
@@ -1092,7 +1290,7 @@ public class MultiCrafter extends Block{
                 payVector.clamp(-size * tilesize / 2f, -size * tilesize / 2f, size * tilesize / 2f, size * tilesize / 2f);
                 if (canMove) {
                     if (movePayload(p)) {
-                        outputPayloads.remove(0);
+                        removeActivePayload();
                         payloadsChanged = true;
                         payVector.setZero();
                     }
@@ -1101,7 +1299,8 @@ public class MultiCrafter extends Block{
                     float ty = Angles.trnsy(p.rotation(), 0.1f);
                     p.set(p.x() + tx, p.y() + ty, p.rotation());
                     if (p.dump()) {
-                        outputPayloads.remove(0);
+                        removeActivePayload();
+                        payloadsChanged = true;
                         payVector.setZero();
                     } else {
                         p.set(p.x() - tx, p.y() - ty, p.rotation());
@@ -1158,7 +1357,8 @@ public class MultiCrafter extends Block{
         public Payload createPayload(UnlockableContent content) {
             if (content instanceof Block b) return new BuildPayload(b, team);
             else if (content instanceof UnitType unitType) return new UnitPayload(unitType.create(team));
-            Log.warn("MultiCrafter @: 载荷输出配置了无法创建的内容 @", block.name, content);
+            LocalizedLog.warn("log.momiji-lib.multi-crafter-uncreatable-payload",
+                              "MultiCrafter {0}: payload output is configured with content {1} that cannot be created.", block.name, content);
             return null;
         }
 
@@ -1172,7 +1372,7 @@ public class MultiCrafter extends Block{
             if (currentRecipeObj != null && currentRecipeObj.outputLiquids != null) {
                 for (int i = 0; i < currentRecipeObj.outputLiquids.length; i++) {
                     int dir = currentRecipeObj.liquidOutputDirections.length > i
-                            ? currentRecipeObj.liquidOutputDirections[i] : -1;
+                              ? currentRecipeObj.liquidOutputDirections[i] : -1;
                     dumpLiquid(currentRecipeObj.outputLiquids[i].liquid, 2f, dir);
                 }
             }
@@ -1190,18 +1390,9 @@ public class MultiCrafter extends Block{
             // 这里把"不属于当前配方输入"的物品都排出去; 没有选中配方时等于清空.
             if (items != null && items.total() > 0) {
                 for (Item item : content.items()) {
-                    if (items.get(item) > 0 && !isRecipeInput(item)) dump(item);
+                    if (items.get(item) > 0 && !acceptedItems.contains(item)) dump(item);
                 }
             }
-        }
-
-        /** 当前配方的输入物品不能往外排, 否则会把刚运来的原料倒回传送带/容器 (与官方 Separator.canDump 同义). */
-        private boolean isRecipeInput(Item item) {
-            if (currentRecipeObj == null || currentRecipeObj.inputItems == null) return false;
-            for (ItemStack stack : currentRecipeObj.inputItems) {
-                if (stack.item == item) return true;
-            }
-            return false;
         }
 
         // ============ 配置界面 ============
@@ -1225,9 +1416,7 @@ public class MultiCrafter extends Block{
                 if (rec.inputHeat > 0)
                     iconRow.add(StatUnit.heatUnits.icon).style(Styles.outlineLabel).fontScale(1.3f).pad(2);
 
-                iconRow.image().size(24f).pad(6)
-                        .update(img -> img.setDrawable(new TextureRegionDrawable(Icon.right)))
-                        .with(img -> img.setScaling(Scaling.fit));
+                iconRow.image(Icon.right).size(24f).pad(6).scaling(Scaling.fit);
 
                 if (rec.outputItems != null) for (ItemStack s : rec.outputItems)
                     iconRow.image(s.item.uiIcon).size(24f).pad(2);
@@ -1393,10 +1582,50 @@ public class MultiCrafter extends Block{
             progress = 0f;
             heatOutput = 0f;
             refreshFromRecipe();
+            partitionOutputPayloadsByRecipe();
+            releaseUnusedInputPayloads();
+            payloadsChanged = true;
+            suspendRecycledPayloadIfNeeded();
 
             Effect effect = currentSwitchEffect != null ? currentSwitchEffect : switchEffect;
             effect.at(x, y, block.size);
             updateProximity();
+        }
+
+        /** 当前配方是否接受这种输入载荷. */
+        private boolean acceptsInputPayload(UnlockableContent content){
+            if(currentRecipeObj == null || currentRecipeObj.inputPayloads == null) return false;
+            for(PayloadStack stack : currentRecipeObj.inputPayloads){
+                if(stack.item == content) return true;
+            }
+            return false;
+        }
+
+        /**
+         * 切配方后把新配方不再需要的输入载荷转成实际 Payload 放入回收队列,
+         * 之后在当前配方输出队列为空时走正常的 moveOutPayload() 流程送出; 不再直接摧毁它们.
+         */
+        private void releaseUnusedInputPayloads(){
+            if(inputPayloads.total() == 0) return;
+            boolean changed = releaseUnusedInputPayloads(allPayloadTypes);
+            if(changed) payloadsChanged = true;
+        }
+
+        private boolean releaseUnusedInputPayloads(Seq<? extends UnlockableContent> types){
+            boolean changed = false;
+            for(UnlockableContent type : types){
+                int amount = inputPayloads.get(type);
+                if(amount <= 0 || acceptsInputPayload(type)) continue;
+
+                for(int i = 0; i < amount; i++){
+                    Payload payload = createPayload(type);
+                    // 不调用 destroyed(): 载荷只是从输入栏转到回收队列, 由正常的输出流程送走或留在队列中.
+                    if(payload != null) recycledPayloads.add(payload);
+                    inputPayloads.remove(type, 1);
+                    changed = true;
+                }
+            }
+            return changed;
         }
 
         private void refreshFromRecipe() {
@@ -1525,8 +1754,10 @@ public class MultiCrafter extends Block{
             w.f(payVector.x);
             w.f(payVector.y);
             w.f(payRotation);
-            w.i(outputPayloads.size);
+            // 存档格式保持原来的单个载荷列表: 先写当前产物, 再写待回收载荷.
+            w.i(outputPayloads.size + recycledPayloads.size);
             for (Payload p : outputPayloads) Payload.write(p, w);
+            for (Payload p : recycledPayloads) Payload.write(p, w);
             w.f(heatOutput);
             w.f(heat);
             w.f(progress);
@@ -1544,10 +1775,13 @@ public class MultiCrafter extends Block{
             payVector.set(r.f(), r.f());
             payRotation = r.f();
             outputPayloads.clear();
-            int size = r.i();
-            for (int i = 0; i < size; i++) {
+            recycledPayloads.clear();
+            // 输出载荷列表来自存档, 最多保留 64 个; 超出部分仍从流中读掉以保持后续字段对齐.
+            int rawSize = r.i();
+            int size = Mathf.clamp(rawSize, 0, 64);
+            for (int i = 0; i < rawSize; i++) {
                 Payload p = Payload.read(r);
-                if (p != null) outputPayloads.add(p);
+                if (i < size && p != null) outputPayloads.add(p);
             }
             heatOutput = r.f();
             heat = r.f();
@@ -1556,6 +1790,31 @@ public class MultiCrafter extends Block{
             commandPos = TypeIO.readVecNullable(r);
             command = TypeIO.readCommand(r);
             refreshFromRecipe();
+            partitionOutputPayloadsByRecipe();
+        }
+
+        /** 当前配方配置的输出载荷中是否包含这种内容. */
+        private boolean isCurrentRecipeOutputPayload(UnlockableContent content){
+            if(currentRecipeObj == null || currentRecipeObj.outputPayloads == null) return false;
+            for(PayloadStack stack : currentRecipeObj.outputPayloads){
+                if(stack.item == content) return true;
+            }
+            return false;
+        }
+
+        /** 读档时所有载荷都放在原列表格式中; 读完后按当前配方区分当前产物和待回收载荷. */
+        private void partitionOutputPayloadsByRecipe(){
+            for(int i = 0; i < outputPayloads.size; ){
+                Payload payload = outputPayloads.get(i);
+                if(isCurrentRecipeOutputPayload(payload.content())){
+                    i++;
+                }else{
+                    outputPayloads.remove(i);
+                    recycledPayloads.add(payload);
+                }
+            }
+            activePayload = null;
+            payloadsChanged = true;
         }
 
         // ============ 效率与热量接口 ============
@@ -1692,11 +1951,17 @@ public class MultiCrafter extends Block{
         }
 
         @Override
-        public Payload getPayload() { return outputPayloads.isEmpty() ? null : outputPayloads.first(); }
+        public Payload getPayload() { return frontPayload(); }
         @Override
         public Payload takePayload() {
-            if (outputPayloads.isEmpty()) return null;
-            Payload p = outputPayloads.remove(0);
+            Payload p = frontPayload();
+            if(p == null) return null;
+            if(!outputPayloads.isEmpty()) outputPayloads.remove(0);
+            else recycledPayloads.remove(0);
+            if(activePayload == p){
+                activePayload = null;
+                payVector.setZero();
+            }
             payloadsChanged = true;
             return p;
         }
@@ -1747,9 +2012,10 @@ public class MultiCrafter extends Block{
                 }
             }
 
-            if (!outputPayloads.isEmpty()) {
+            Payload drawn = activePayload != null ? activePayload : frontPayload();
+            if (drawn != null) {
                 Draw.z(Layer.blockOver);
-                outputPayloads.first().draw();
+                drawn.draw();
             }
         }
 
@@ -1908,8 +2174,8 @@ public class MultiCrafter extends Block{
                 Stack stack = new Stack();
                 stack.add(new Image(c.uiIcon).setScaling(Scaling.fit));
                 stack.add(new Table(t -> t.left().bottom()
-                        .label(() -> UI.formatAmount(getPayloadCount(c)))
-                        .style(Styles.outlineLabel)));
+                                          .label(() -> UI.formatAmount(getPayloadCount(c)))
+                                          .style(Styles.outlineLabel)));
                 payloadPanel.add(stack).size(40f).pad(4f);
                 if (++index % cols == 0) payloadPanel.row();
             }
@@ -1917,11 +2183,30 @@ public class MultiCrafter extends Block{
 
         private int getPayloadCount(UnlockableContent content) {
             int count = inputPayloads.get(content);
-            for (Payload p : outputPayloads) {
+            count += countPayloads(outputPayloads, content);
+            count += countPayloads(recycledPayloads, content);
+            return count;
+        }
+
+        private int countPayloads(Seq<Payload> queue, UnlockableContent content){
+            int count = 0;
+            for (Payload p : queue) {
                 if (p instanceof UnitPayload up && up.unit.type == content) count++;
                 else if (p instanceof BuildPayload bp && bp.block() == content) count++;
             }
             return count;
+        }
+
+        private void addPayloadCounts(Seq<Payload> queue, ObjectMap<UnlockableContent, Integer> map){
+            for (Payload p : queue) {
+                if (p instanceof UnitPayload up) {
+                    UnitType unitType = up.unit.type;
+                    map.put(unitType, map.get(unitType, 0) + 1);
+                } else if (p instanceof BuildPayload bp) {
+                    Block block = bp.block();
+                    map.put(block, map.get(block, 0) + 1);
+                }
+            }
         }
 
         private ObjectMap<UnlockableContent, Integer> collectAllPayloads() {
@@ -1930,19 +2215,8 @@ public class MultiCrafter extends Block{
                 int count = inputPayloads.get(type);
                 if (count > 0) map.put(type, count);
             }
-            for (Payload p : outputPayloads) {
-                if (p instanceof UnitPayload up) {
-                    UnitType unitType = up.unit.type;
-                    if (allPayloadTypes.contains(unitType)) {
-                        map.put(unitType, map.get(unitType, 0) + 1);
-                    }
-                } else if (p instanceof BuildPayload bp) {
-                    Block block = bp.block();
-                    if (allPayloadTypes.contains(block)) {
-                        map.put(block, map.get(block, 0) + 1);
-                    }
-                }
-            }
+            addPayloadCounts(outputPayloads, map);
+            addPayloadCounts(recycledPayloads, map);
             return map;
         }
 
@@ -1981,11 +2255,16 @@ public class MultiCrafter extends Block{
 
             //与 PayloadBlockBuild.onRemoved() 一致: 拆除时把还没送出去的载荷吐回世界;
             //被载荷整体搬走(carried)时保留内容物; dump 不下来的(比如单位堆叠)直接销毁
-            if (!carried && !outputPayloads.isEmpty()) {
+            if (!carried && (!outputPayloads.isEmpty() || !recycledPayloads.isEmpty())) {
                 for (Payload p : outputPayloads) {
                     if (!p.dump()) p.destroyed();
                 }
+                for (Payload p : recycledPayloads) {
+                    if (!p.dump()) p.destroyed();
+                }
                 outputPayloads.clear();
+                recycledPayloads.clear();
+                activePayload = null;
             }
         }
 
@@ -1993,7 +2272,10 @@ public class MultiCrafter extends Block{
         public void onDestroyed() {
             //与 PayloadBlockBuild.onDestroyed() 一致
             for (Payload p : outputPayloads) p.destroyed();
+            for (Payload p : recycledPayloads) p.destroyed();
             outputPayloads.clear();
+            recycledPayloads.clear();
+            activePayload = null;
             super.onDestroyed();
         }
 
