@@ -1,0 +1,23 @@
+type: "SquareOverdriveProjector-momiji-lib",
+
+# 可用 OverdriveProjector 类的全部字段,
+# range 和 phaseRangeBoost 的单位和 RegenProjector 类一致.
+# 算法为 range = OverdriveProjector.range * 2 / tilesize
+#             = OverdriveProjector.range / 4
+
+category: effect
+requirements: [
+    lead/100,
+    titanium/75,
+    silicon/75,
+    plastanium/30
+]
+consumes: {
+    power: 3.5,
+    itemsBoost: [phase-fabric/1]
+}
+size: 2
+ambientSoundVolume: 0.08
+
+range: 20
+phaseRangeBoost: 5

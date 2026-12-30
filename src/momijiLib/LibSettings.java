@@ -49,7 +49,7 @@ public class LibSettings{
     private static SettingsMenuDialog.SettingsTable table;
     /** 建造菜单相关的公共设置是否已经建立. */
     private static boolean menuBaseInitialized;
-    /** 是否检测到 MindustryX, 只用于决定是否挂接 X 端的重置监听. */
+    /** 是否检测到 MindustryX. */
     private static boolean xInstalled;
     /** 是否已经注册客户端加载后的同步监听. */
     private static boolean clientLoadHooked;
@@ -89,10 +89,8 @@ public class LibSettings{
                 && (added & (OPTION_HIDDEN_BLOCKS | OPTION_PLACEMENT_ORDER)) != 0){
 
             menuBaseInitialized = true;
-            if(xInstalled){
-                MindustryXCompat.addCategory(table, "build-menu");
-            }
 
+            MindustryXCompat.addCategory(table, "build-menu");
             PlacementConfig.load();
             PlacementHook.init();
             Core.settings.defaults(highlightKey, true);

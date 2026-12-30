@@ -8,8 +8,7 @@ import java.lang.reflect.Method;
 /**
  * MindustryX 兼容辅助类.
  * <p>
- * 集中处理对 X 端的检测和反射访问: 判断是否安装 X, 读取建造选择栏列数,
- * 在 X 设置表中插入分类标题. 未安装 X 或当前版本不支持时安全回退.
+ * 集中处理对 X 端的检测和反射访问.
  *
  * @author Momiji142857 (with DeepSeek)
  * @since 2026-12-27

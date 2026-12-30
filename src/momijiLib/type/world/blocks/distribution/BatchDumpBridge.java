@@ -21,7 +21,6 @@ import static mindustry.Vars.content;
  * @since 2026-08-01
  */
 public class BatchDumpBridge extends ItemBridge{
-
     /** 每逻辑 tick 传递物品数. */
     public float speed = -1f;
     /** 单次 dump() 调用的物品预算上限. */

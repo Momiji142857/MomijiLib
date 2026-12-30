@@ -18,21 +18,16 @@ import mindustry.world.meta.StatUnit;
 import static mindustry.Vars.content;
 
 /**
- * 可同时传输物品与液体的交叉器.<p>
- * 物品传输逻辑等价于 {@link Junction}, 液体传输逻辑等价于 {@link LiquidJunction}.
+ * 可同时传输物品与液体的交叉器。
  * <p>
- * 说明: 物品缓冲的更新/存档代码复制自官方 v160 的 {@code Junction.JunctionBuild}; 液体转发由父类提供.
- * 官方对应类以后若调整字段或更新逻辑, 需要手动把改动同步到本类.
+ * 物品传输逻辑等价于 {@link Junction}，液体传输逻辑等价于 {@link LiquidJunction}。
  *
- * @author momiji142857
- * @see Junction
- * @see LiquidJunction
- * @since 2026-05-27
+ * @author Momiji142857 (with DeepSeek)
+ * @since 2026-12-30
  */
 public class ItemLiquidJunction extends LiquidJunction{
     public float speed = 26;
     public int capacity = 6;
-    /** 统计显示 (物品/秒); <=0 时在 init() 中按 speed 与 capacity 推导. */
     public float displayedSpeed = -1f;
 
     public ItemLiquidJunction(String name){
@@ -43,14 +38,12 @@ public class ItemLiquidJunction extends LiquidJunction{
         group = BlockGroup.transportation;
         unloadable = false;
         noUpdateDisabled = true;
-        floating = true;
     }
 
     @Override
     public void init(){
-        if(displayedSpeed < 0f){
-            displayedSpeed = speed <= 0f ? 0f : 60f / speed * capacity;
-        }
+        if(displayedSpeed < 0) displayedSpeed = speed <= 0f ? 0f : 60f / speed * capacity;
+
         super.init();
     }
 
@@ -77,7 +70,6 @@ public class ItemLiquidJunction extends LiquidJunction{
 
         @Override
         public void updateTile(){
-
             for(int i = 0; i < 4; i++){
                 if(buffer.indexes[i] > 0){
                     if(buffer.indexes[i] > capacity) buffer.indexes[i] = capacity;
@@ -89,8 +81,9 @@ public class ItemLiquidJunction extends LiquidJunction{
                         Item item = content.item(BufferItem.item(l));
                         Building dest = nearby(i);
 
-                        //skip blocks that don't want the item, keep waiting until they do
-                        if(item == null || dest == null || !dest.acceptItem(this, item) || dest.team != team) continue;
+                        if(item == null || dest == null || !dest.acceptItem(this, item) || dest.team != team){
+                            continue;
+                        }
 
                         dest.handleItem(this, item);
                         System.arraycopy(buffer.buffers[i], 1, buffer.buffers[i], 0, buffer.indexes[i] - 1);

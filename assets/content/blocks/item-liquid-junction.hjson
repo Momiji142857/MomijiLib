@@ -1,0 +1,12 @@
+type: "ItemLiquidJunction-momiji-lib",
+
+# 可用 Junction 类的全部字段, 除 displayedSpeed 外与 Junction 的字段没有区别.
+# displayedSpeed 会根据 speed 和 capacity 自动计算, 也可手动赋值.
+# 运力约为 60f / speed * capacity. 非实际值, 建议在游戏内实测.
+
+category: distribution
+requirements: [copper/3]
+speed: 26
+capacity: 6
+health: 30
+buildCostMultiplier: 3

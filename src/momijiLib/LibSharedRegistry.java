@@ -29,7 +29,6 @@ public final class LibSharedRegistry{
     /** 是否已经汇总过版本. */
     private static boolean summarized;
 
-
     private LibSharedRegistry(){
     }
 
@@ -107,7 +106,6 @@ public final class LibSharedRegistry{
             throw new RuntimeException("Failed to access shared MomijiLib registry method: " + name, e);
         }
     }
-
 
     /** 登记一个模组使用的 MomijiLib 版本. */
     public static void record(String modName, int major, int minor, int patch){
@@ -191,7 +189,6 @@ public final class LibSharedRegistry{
         }
     }
 
-
     /** 三位版本号. */
     private static final class Version implements Comparable<Version>{
         private final int major, minor, patch;
@@ -227,12 +224,11 @@ public final class LibSharedRegistry{
         }
     }
 
-
     /** 取得所有副本请求启用的设置项并集. */
     public static int getEnabledSettings(){
         Class<?> registry = sharedClass();
         if(registry == LibSharedRegistry.class){
-            return getEnabledSettingsHere();
+            return enabledSettings;
         }
         return (Integer)invoke(registry, "getEnabledSettings", new Class<?>[0]);
     }

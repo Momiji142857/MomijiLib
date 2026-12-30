@@ -1,11 +1,25 @@
 package momijiLib;
 
+import arc.Events;
 import arc.util.Log;
 import mindustry.Vars;
+import mindustry.game.EventType;
+import mindustry.mod.ClassMap;
 import mindustry.mod.Mod;
 import mindustry.mod.Mods;
+import momijiLib.entities.part.TubePart;
 import momijiLib.test.TestBlocks;
 import momijiLib.test.TestUnitType;
+import momijiLib.type.weapons.StatefulWeapon;
+import momijiLib.type.world.blocks.defense.SquareOverdriveProjector;
+import momijiLib.type.world.blocks.distribution.BatchDumpBridge;
+import momijiLib.type.world.blocks.distribution.ItemLiquidJunction;
+import momijiLib.type.world.blocks.production.LinkedBeamDrill;
+import momijiLib.type.world.blocks.production.LinkedDrill;
+import momijiLib.type.world.blocks.production.MultiCrafter;
+import momijiLib.type.world.blocks.production.OmniCrafter;
+import momijiLib.type.world.blocks.storage.LinkedBlock;
+import momijiLib.type.world.blocks.storage.SharedStorage;
 import momijiLib.util.LocalizedLog;
 
 /**
@@ -44,6 +58,23 @@ public class LibLoad extends Mod{
         LibSharedRegistry.record(modName, versionMajor, versionMinor, versionPatch);
         LibSharedRegistry.enableSettings(settingsOptions, modName);
 
+        registerTypes(
+                TubePart.class,
+                StatefulWeapon.class,
+                SquareOverdriveProjector.class,
+                BatchDumpBridge.class,
+                ItemLiquidJunction.class,
+                LinkedBeamDrill.class,
+                LinkedDrill.class,
+                MultiCrafter.class,
+                OmniCrafter.class,
+                LinkedBlock.class,
+                SharedStorage.class
+        );
+
+        Events.on(EventType.WorldLoadEvent.class, e -> TubePart.clearAll());
+        Events.on(EventType.ResetEvent.class, e -> TubePart.clearAll());
+
         if(test){
             TestBlocks.load();
             TestUnitType.load();
@@ -68,15 +99,15 @@ public class LibLoad extends Mod{
     public static Mods.LoadedMod getMod(Mod owner){
         if(owner == null){
             LocalizedLog.err("log.momiji-lib.mod-owner-null",
-                "[MomijiLib] Failed to get the mod: owner is null. stopping loading.");
+                             "[MomijiLib] Failed to get the mod: owner is null. stopping loading.");
             return null;
         }
 
         Mods.LoadedMod mod = Vars.mods.getMod(owner.getClass());
         if(mod == null){
             LocalizedLog.err("log.momiji-lib.mod-not-found",
-                "[MomijiLib] Failed to get the mod: no loaded mod found for @. stopping loading.",
-                owner.getClass().getName());
+                             "[MomijiLib] Failed to get the mod: no loaded mod found for @. stopping loading.",
+                             owner.getClass().getName());
             return null;
         }
         return mod;
@@ -89,6 +120,15 @@ public class LibLoad extends Mod{
 
     public static String addModName(String name){
         return modName + name;
+    }
+
+    /** 注册类 type */
+    public static void registerTypes(Class<?>... types){
+        if(modName == null) return;
+
+        for(Class<?> type : types){
+            ClassMap.classes.put(type.getSimpleName() + "-" + modName, type);
+        }
     }
 
     /**

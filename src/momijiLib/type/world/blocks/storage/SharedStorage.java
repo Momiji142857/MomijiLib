@@ -47,7 +47,6 @@ import static mindustry.Vars.*;
  * 存档: 每个建筑仍会写一份共享模块作为兜底; 另外由 {@code momijiLib.LibLoad.loadContent(owner)} 按宿主调用
  * {@link #registerSaveChunk(String)}, 以 {@code shared-storage-宿主内部名} 注册每个模组自己的
  * 自定义存档块, 保证拆光建筑后池子仍能保存.<p>
- * 本类不依赖 MomijiLib 的其他类, 可直接搬入主目录.
  *
  * @author Momiji142857
  * @see StorageBlock
